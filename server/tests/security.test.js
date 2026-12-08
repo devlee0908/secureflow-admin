@@ -219,7 +219,7 @@ describe('SecureFlow Enterprise Security & Cryptographic Engine Suite', () => {
     const path = await import('node:path');
     const { scanDirectory } = await import('../scanners/realCodeScanner.js');
 
-    const tmpDir = fs.mkdtempSync(path.join('/tmp', 'sf-real-scan-'));
+    const tmpDir = fs.mkdtempSync(path.join((await import('node:os')).tmpdir(), 'sf-real-scan-'));
     try {
       fs.writeFileSync(
         path.join(tmpDir, 'auth.ts'),

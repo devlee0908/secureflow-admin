@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
+import os from 'node:os';
 
 const IGNORED_DIRS = new Set([
   'node_modules',
@@ -145,7 +146,7 @@ export function resolveScanTarget({ repository, branch = 'main', localWorkspaceD
     const cleanRepo = repository.replace(/\.git$/, '');
     const cloneUrl = cleanRepo.startsWith('http') ? `${cleanRepo}.git` : `https://${cleanRepo}.git`;
     const slug = crypto.createHash('sha1').update(`${cloneUrl}:${branch}`).digest('hex').slice(0, 10);
-    const targetDir = path.join('/tmp', `secureflow-scan-${slug}`);
+    const targetDir = path.join(os.tmpdir(), `secureflow-scan-${slug}`);
     try {
       if (fs.existsSync(targetDir)) {
         fs.rmSync(targetDir, { recursive: true, force: true });
