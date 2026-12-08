@@ -3,6 +3,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import os from 'node:os';
+import { runExternalEngines } from './externalScanners.js';
 
 const IGNORED_DIRS = new Set([
   'node_modules',
@@ -201,6 +202,7 @@ export function scanDirectory({
   scanRunId = `SCN-${Date.now()}`,
   commitId = 'HEAD',
   scanTypes = ['소스코드 정적 분석', '의존성 취약점 분석', '비밀정보 탐지', '설정 오류 분석'],
+  externalEngines = true,
 }) {
   const t0 = performance.now();
   const files = walkFiles(targetDir);
@@ -214,6 +216,8 @@ export function scanDirectory({
   const enableSca = scanTypes.includes('의존성 취약점 분석');
   const enableSecret = scanTypes.includes('비밀정보 탐지');
   const enableIac = scanTypes.includes('설정 오류 분석');
+  // Fixture exclusions below only make sense when scanning the SecureFlow repo itself.
+  const isSelfScan = fs.existsSync(path.join(targetDir, 'server', 'scanners', 'realCodeScanner.js'));
 
   for (const fullPath of files) {
     const relPath = path.relative(targetDir, fullPath).replace(/\\/g, '/');
@@ -238,11 +242,12 @@ export function scanDirectory({
     // Skip scanner rule definitions, test fixtures, mock data, DB seed templates, and UI demo modals
     // that intentionally contain example vulnerability strings.
     if (
+      isSelfScan && (
       relPath.endsWith('realCodeScanner.js') ||
       relPath.endsWith('security.test.js') ||
       relPath.startsWith('src/mock/') ||
       relPath.startsWith('server/db/') ||
-      relPath.endsWith('Modal.tsx')
+      relPath.endsWith('Modal.tsx'))
     ) {
       continue;
     }
@@ -431,10 +436,29 @@ export function scanDirectory({
     }
   }
 
+  let engines = {};
+  let allFindings = findings;
+  if (externalEngines) {
+    const ext = runExternalEngines(targetDir, {
+      projectId, projectName, entityId, entityName, scanRunId, commitId,
+      assignee: '보안담당자', status: '신규', createdAt: nowStr,
+      dueDate: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+      rescanResult: '미실행',
+    }, { sast: enableSast, sca: enableSca });
+    engines = ext.engines;
+    // OSV-Scanner checks the full CVE DB, so it supersedes the built-in 4-package list.
+    if (engines.osvScanner === 'ok') allFindings = allFindings.filter((f) => f.scanType !== '의존성 취약점 분석');
+    allFindings = [...allFindings, ...ext.findings];
+    counts.sast = allFindings.filter((f) => f.scanType === '소스코드 정적 분석').length;
+    counts.sca = allFindings.filter((f) => f.scanType === '의존성 취약점 분석').length;
+    counts.secret = allFindings.filter((f) => f.scanType === '비밀정보 탐지').length;
+  }
+
   const executionDurationMs = Math.max(1, Math.round(performance.now() - t0));
 
   return {
-    findings,
+    findings: allFindings,
+    engines,
     counts,
     filesScannedCount: files.length,
     codeFilesScanned,

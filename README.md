@@ -43,6 +43,15 @@ docker compose up -d --build
 ```
 - 컨테이너 헬스체크 및 영구 볼륨(`secureflow_data:/app/server/data`)이 자동 마운트되며 `http://localhost:3001`에서 단독 실행됩니다.
 
+### Step 5. (선택) 소스코드 진단 고도화 엔진 설치
+`소스코드 업로드 점검` 메뉴와 파이프라인 스캔은 아래 무료 오픈소스 CLI가 PATH에 있으면 자동으로 함께 사용합니다. 없으면 내장 규칙 엔진만으로 점검합니다.
+```bash
+pip install semgrep                 # Semgrep CE: AST·Taint(데이터 흐름) 기반 SAST, 30+ 언어
+winget install Google.OSVScanner    # OSV-Scanner: 실제 CVE/GHSA DB 기반 의존성 취약점 대조
+```
+- 설치 후 개발 서버를 재시작하세요. 상태는 `GET /api/scans/engines`로 확인할 수 있습니다.
+- Semgrep 규칙셋은 `SEMGREP_CONFIG`(기본 `p/default`)로, 엔진별 제한 시간은 `EXTERNAL_SCANNER_TIMEOUT_MS`(기본 120000)로 바꿀 수 있습니다.
+
 ---
 
 ## 3. 핵심 아키텍처 요약 (AI 에이전트 인수인계용 컨텍스트)

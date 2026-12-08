@@ -24,6 +24,7 @@ import {
   ArrowRight,
   UserCheck,
   Trash2,
+  FileSearch,
 } from 'lucide-react';
 import { ActiveMenu } from '@/components/layout/Sidebar';
 import { UserRole } from '@/types';
@@ -154,6 +155,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                   { id: 'dashboard', label: '통합 대시보드', icon: Sparkles },
                   { id: 'projects', label: '프로젝트 자산', icon: FolderGit2 },
                   { id: 'scans', label: '보안점검 파이프라인', icon: Scan },
+                  { id: 'upload-scan', label: '소스코드 업로드 점검', icon: FileSearch },
                   { id: 'findings', label: '취약점·결함 관리', icon: ShieldAlert },
                   { id: 'reviews', label: '배포 통제 심사 게이트', icon: GitPullRequest },
                   { id: 'policies', label: '보안 정책 관리', icon: ShieldCheck },

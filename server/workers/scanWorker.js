@@ -174,6 +174,7 @@ function performDeepSecurityScan(eventData) {
           codeFilesScanned: realRes.codeFilesScanned,
           packagesChecked: realRes.packagesChecked,
           rulesEvaluatedCount: 12,
+          engines: realRes.engines,
         },
       };
     } finally {

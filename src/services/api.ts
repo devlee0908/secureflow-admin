@@ -1,3 +1,4 @@
+import type { Finding } from '@/types';
 /**
  * SecureFlow Real Backend API Client
  * Interacts with /api endpoints powered by Node 22 + SQLite.
@@ -85,6 +86,23 @@ export interface BackendHealth {
   stats: BackendStats;
   uptime?: number;
   time?: string;
+}
+
+export interface UploadScanResult {
+  success: boolean;
+  projectId: string;
+  projectName: string;
+  run: any;
+  findings: Finding[];
+  metrics?: {
+    executionDurationMs?: number;
+    filesScannedCount?: number;
+    codeFilesScanned?: number;
+    packagesChecked?: number;
+    engines?: Record<string, string>;
+  };
+  filesWritten: number;
+  skipped: { path: string; reason: string }[];
 }
 
 function getAuthHeaders(extra: Record<string, string> = {}): Record<string, string> {
@@ -265,6 +283,29 @@ export const api = {
       console.warn('[API] Failed to trigger worker scan:', err);
       return null;
     }
+  },
+
+  async getScanEngines(): Promise<{ semgrep: boolean; osvScanner: boolean } | null> {
+    try {
+      const res = await fetch('/api/scans/engines');
+      return res.ok ? await res.json() : null;
+    } catch {
+      return null;
+    }
+  },
+
+  async uploadSourceScan(payload: {
+    projectName: string;
+    scanTypes: string[];
+    files: { path: string; content: string }[];
+  }): Promise<UploadScanResult> {
+    const res = await fetch('/api/scans/upload', {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload),
+    });
+    await throwIfNotOk(res, '소스코드 업로드 점검에 실패했습니다');
+    return res.json();
   },
 
   async getWebhookDeliveries(limit = 10): Promise<WebhookDelivery[]> {

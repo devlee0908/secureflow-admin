@@ -13,6 +13,7 @@ import {
   Building2,
   User,
   FileCheck,
+  FileSearch,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useDevSecOps } from '@/context/DevSecOpsContext';
@@ -21,6 +22,7 @@ export type ActiveMenu =
   | 'dashboard'
   | 'projects'
   | 'scans'
+  | 'upload-scan'
   | 'findings'
   | 'reviews'
   | 'policies'
@@ -97,6 +99,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         { id: 'dashboard', label: '통합 대시보드', code: 'DASHBOARD', icon: LayoutDashboard },
         { id: 'projects', label: '프로젝트 자산', code: 'PROJECTS', icon: FolderGit2 },
         { id: 'scans', label: '보안점검 파이프라인', code: 'PIPELINES', icon: Scan },
+        { id: 'upload-scan', label: '소스코드 업로드 점검', code: 'UPLOAD-SCAN', icon: FileSearch },
       ],
     },
     {

@@ -144,7 +144,8 @@ export class ScannerWorkerPool {
    * Dispatch a security scan task to the worker pool.
    * Returns a Promise that resolves with the evaluated run and execution metrics.
    */
-  dispatch(eventData, timeoutMs = 15000) {
+  // ponytail: one generous timeout for all jobs (Semgrep rule download + scan); per-job budgets if hung workers matter
+  dispatch(eventData, timeoutMs = 240000) {
     this.ensureInitialized();
     this.stats.totalDispatched += 1;
 

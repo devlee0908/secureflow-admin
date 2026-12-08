@@ -8,6 +8,8 @@ import { vaultService } from './vault.js';
 import { securityGuard } from './securityGuard.js';
 import { sbomGenerator } from './sbomGenerator.js';
 import { authService } from './auth.js';
+import { stageUploadedFiles, MAX_UPLOAD_BODY_BYTES } from './scanners/uploadScan.js';
+import { getExternalEngineStatus } from './scanners/externalScanners.js';
 
 const GITHUB_WEBHOOK_SECRET = process.env.GITHUB_WEBHOOK_SECRET || 'secureflow-secret-key-2026';
 
@@ -118,18 +120,21 @@ export function apiMiddleware(req, res, next) {
     });
   }
 
-  const MAX_BODY_SIZE = 2 * 1024 * 1024; // 2MB payload limit for DoS protection
-  let rawBody = '';
+  // 2MB payload limit for DoS protection; source-upload scans get a larger, still bounded budget.
+  const MAX_BODY_SIZE = pathname === '/api/scans/upload' ? MAX_UPLOAD_BODY_BYTES : 2 * 1024 * 1024;
+  const chunks = [];
+  let receivedBytes = 0;
   let bodyTooLarge = false;
 
   req.on('data', (chunk) => {
     if (bodyTooLarge) return;
-    rawBody += chunk;
-    if (Buffer.byteLength(rawBody, 'utf8') > MAX_BODY_SIZE) {
+    chunks.push(chunk);
+    receivedBytes += chunk.length;
+    if (receivedBytes > MAX_BODY_SIZE) {
       bodyTooLarge = true;
       sendJson(res, 413, {
         error: 'Payload Too Large',
-        message: '요청 본문 크기가 최대 허용치(2MB)를 초과하여 차단되었습니다.',
+        message: `요청 본문 크기가 최대 허용치(${Math.round(MAX_BODY_SIZE / 1024 / 1024)}MB)를 초과하여 차단되었습니다.`,
       });
       req.destroy();
     }
@@ -137,6 +142,7 @@ export function apiMiddleware(req, res, next) {
 
   req.on('end', async () => {
     if (bodyTooLarge) return;
+    const rawBody = Buffer.concat(chunks).toString('utf8');
     let parsedBody = {};
     if (rawBody) {
       try {
@@ -215,6 +221,115 @@ export function apiMiddleware(req, res, next) {
       // Scanner Worker Pool Live Telemetry Endpoint
       if (pathname === '/api/scanners/workers' && req.method === 'GET') {
         return sendJson(res, 200, scannerPool.getStats());
+      }
+
+      // Which optional OSS engines (Semgrep / OSV-Scanner) are installed on this host
+      if (pathname === '/api/scans/engines' && req.method === 'GET') {
+        return sendJson(res, 200, getExternalEngineStatus());
+      }
+
+      // Source-code upload scan: stage uploaded text files in a temp dir, scan in the worker pool, discard.
+      if (pathname === '/api/scans/upload' && req.method === 'POST') {
+        const rbac = enforceRbac(req, res, pathname, ['group_admin', 'entity_manager', 'developer']);
+        if (!rbac) return;
+        const {
+          projectName: rawName = '',
+          files,
+          scanTypes = ['소스코드 정적 분석', '의존성 취약점 분석', '비밀정보 탐지', '설정 오류 분석'],
+        } = parsedBody;
+        const projectName = String(rawName).trim().slice(0, 80) || '업로드 소스코드';
+        const projectId = `PRJ-UPLOAD-${crypto.createHash('sha1').update(projectName).digest('hex').slice(0, 8).toUpperCase()}`;
+        const actorName = rbac.user?.name || '보안운영자';
+        const entityId = rbac.user?.entityId || 'ENT-01';
+        const entityName = rbac.user?.entityName || '테크솔루션즈';
+
+        let staged;
+        try {
+          staged = stageUploadedFiles(files);
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { error: 'Invalid Upload', message: err.message });
+        }
+
+        try {
+          const scanId = `SCN-UPL-${Date.now()}`;
+          // pipeline_runs.project_id is a FK: register the upload target as a project on first scan.
+          if (!dbService.getProjectById(projectId)) {
+            dbService.saveProject({
+              id: projectId,
+              name: projectName,
+              repository: `upload://${projectName}`,
+              defaultBranch: 'upload',
+              owner: actorName,
+              ownerEmail: rbac.user?.email || 'secops@secureflow.co.kr',
+              department: '보안운영팀',
+              entityId,
+              entityName,
+              serviceType: '업로드 점검',
+              description: '소스코드 업로드 점검으로 등록된 대상',
+            });
+          }
+          const { run: evaluatedRun, findings = [], metrics } = await scannerPool.dispatch({
+            scanId,
+            projectId,
+            projectName,
+            entityId,
+            entityName,
+            repository: `upload://${projectName}`,
+            branch: 'upload',
+            commitId: crypto.randomBytes(4).toString('hex').substring(0, 7),
+            commitMessage: `upload: ${staged.written}개 파일 소스코드 업로드 점검`,
+            author: actorName,
+            trigger: '수동',
+            scanTypes,
+            filesChanged: files.slice(0, 50).map((f) => String(f?.path || '')),
+            realScan: true,
+            localWorkspaceDir: staged.dir,
+            allowClone: false,
+          });
+
+          const savedRun = dbService.saveRun({
+            ...evaluatedRun,
+            id: scanId,
+            projectId,
+            trigger: '수동',
+            scanTypes,
+            scanStatus: 'completed',
+          });
+          for (const f of findings) dbService.saveFinding(f);
+
+          const audit = dbService.saveAuditLog({
+            actorId: rbac.user?.id || 'sec-admin',
+            actorName,
+            actorRole: rbac.user?.roleLabel || '보안담당자',
+            actionType: 'SOURCE_UPLOAD_SCAN',
+            category: 'SECURITY_GATE',
+            targetResource: savedRun.id,
+            details: {
+              projectId,
+              projectName,
+              filesUploaded: files.length,
+              filesScanned: staged.written,
+              findings: findings.length,
+              engines: metrics?.engines || {},
+            },
+            resultStatus: '성공',
+          });
+          sseService.broadcast('audit_logged', { log: audit });
+          sseService.broadcast('scanner_job_completed', { run: savedRun, metrics });
+
+          return sendJson(res, 201, {
+            success: true,
+            projectId,
+            projectName,
+            run: savedRun,
+            findings,
+            metrics,
+            filesWritten: staged.written,
+            skipped: staged.skipped,
+          });
+        } finally {
+          staged.cleanup();
+        }
       }
 
       // Manual / Scheduled Worker Thread Scan Dispatch Endpoint

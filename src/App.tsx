@@ -13,6 +13,7 @@ import { useLiveEvents } from '@/hooks/useLiveEvents';
 // Code Splitting (Enterprise Bundle Optimization)
 const DashboardView = lazy(() => import('@/views/DashboardView').then((m) => ({ default: m.DashboardView })));
 const ProjectsView = lazy(() => import('@/views/ProjectsView').then((m) => ({ default: m.ProjectsView })));
+const UploadScanView = lazy(() => import('@/views/UploadScanView').then((m) => ({ default: m.UploadScanView })));
 const ScansView = lazy(() => import('@/views/ScansView').then((m) => ({ default: m.ScansView })));
 const FindingsView = lazy(() => import('@/views/FindingsView').then((m) => ({ default: m.FindingsView })));
 const DeploymentReviewsView = lazy(() => import('@/views/DeploymentReviewsView').then((m) => ({ default: m.DeploymentReviewsView })));
@@ -92,6 +93,7 @@ const VALID_MENUS: ActiveMenu[] = [
   'dashboard',
   'projects',
   'scans',
+  'upload-scan',
   'findings',
   'reviews',
   'policies',
@@ -236,6 +238,7 @@ const AppContent: React.FC = () => {
               {activeMenu === 'scans' && (
                 <ScansView initialFilter={navigationFilter} />
               )}
+              {activeMenu === 'upload-scan' && <UploadScanView onNavigate={handleNavigate} />}
               {activeMenu === 'findings' && (
                 <FindingsView initialFilter={navigationFilter} />
               )}
