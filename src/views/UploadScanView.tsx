@@ -43,7 +43,7 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
   const [picked, setPicked] = useState<Picked[]>([]);
   const [ignoredCount, setIgnoredCount] = useState(0);
   const [scanTypes, setScanTypes] = useState<string[]>(SCAN_TYPES);
-  const [engines, setEngines] = useState<{ semgrep: boolean; osvScanner: boolean } | null>(null);
+  const [engines, setEngines] = useState<{ semgrep: boolean; osvScanner: boolean; gitleaks?: boolean } | null>(null);
   const [isScanning, setIsScanning] = useState(false);
   const [result, setResult] = useState<UploadScanResult | null>(null);
   const folderRef = useRef<HTMLInputElement>(null);
@@ -175,6 +175,7 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
           <EngineRow label="내장 규칙 엔진" desc="SAST·Secret·SCA·IaC 패턴" on />
           <EngineRow label="Semgrep CE" desc="AST·Taint(데이터 흐름) 정적 분석" on={engines?.semgrep} hint="pip install semgrep" />
           <EngineRow label="OSV-Scanner" desc="실제 CVE/GHSA DB 의존성 대조" on={engines?.osvScanner} hint="winget install Google.OSVScanner" />
+          <EngineRow label="Gitleaks" desc="150+ 종 비밀키·토큰 탐지" on={engines?.gitleaks} hint="winget install Gitleaks.Gitleaks" />
           <p className="text-[11px] text-zinc-400">미설치 엔진은 건너뛰고 내장 엔진으로 점검합니다. 설치 후 서버를 재시작하세요.</p>
         </div>
       </div>
@@ -222,13 +223,16 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
                       <div className="min-w-0 flex-1">
                         <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100 truncate">{f.title}</div>
                         <div className="text-xs text-zinc-500 font-mono truncate">{f.filePath} · {f.lineNumber} · {f.tool}</div>
+                        {f.kisa && (
+                          <div className="text-[11px] text-sky-700 dark:text-sky-400 truncate">KISA {f.kisa.id} {f.kisa.name}{f.cwe ? ` · ${f.cwe}` : ''}</div>
+                        )}
                       </div>
                     </summary>
                     <div className="mt-2 ml-14 space-y-2 text-xs">
                       {f.codeSnippet && (
                         <pre className="p-2 rounded bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200/80 dark:border-white/[0.08] whitespace-pre-wrap break-all">{f.codeSnippet}</pre>
                       )}
-                      <p className="text-zinc-600 dark:text-zinc-400">{f.description}</p>
+                      <p className="text-zinc-600 dark:text-zinc-400 whitespace-pre-line">{f.description}</p>
                       <p className="text-emerald-700 dark:text-emerald-400 whitespace-pre-line">{f.remediationGuide}</p>
                     </div>
                   </details>

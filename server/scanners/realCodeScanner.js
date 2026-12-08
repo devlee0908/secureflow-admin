@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import { runExternalEngines } from './externalScanners.js';
+import { withKisa } from '../compliance/kisaWeaknesses.js';
 
 const IGNORED_DIRS = new Set([
   'node_modules',
@@ -444,10 +445,12 @@ export function scanDirectory({
       assignee: '보안담당자', status: '신규', createdAt: nowStr,
       dueDate: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
       rescanResult: '미실행',
-    }, { sast: enableSast, sca: enableSca });
+    }, { sast: enableSast, sca: enableSca, secret: enableSecret });
     engines = ext.engines;
     // OSV-Scanner checks the full CVE DB, so it supersedes the built-in 4-package list.
     if (engines.osvScanner === 'ok') allFindings = allFindings.filter((f) => f.scanType !== '의존성 취약점 분석');
+    // Gitleaks' 150+ detectors include the 3 built-in secret patterns.
+    if (engines.gitleaks === 'ok') allFindings = allFindings.filter((f) => f.scanType !== '비밀정보 탐지');
     allFindings = [...allFindings, ...ext.findings];
     counts.sast = allFindings.filter((f) => f.scanType === '소스코드 정적 분석').length;
     counts.sca = allFindings.filter((f) => f.scanType === '의존성 취약점 분석').length;
@@ -457,7 +460,7 @@ export function scanDirectory({
   const executionDurationMs = Math.max(1, Math.round(performance.now() - t0));
 
   return {
-    findings: allFindings,
+    findings: allFindings.map(withKisa),
     engines,
     counts,
     filesScannedCount: files.length,

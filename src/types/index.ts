@@ -96,6 +96,9 @@ export interface Finding {
   exceptionExpiresAt?: string;
   history: FindingHistoryEntry[];
   rescanResult?: '확인 완료(해결)' | '재발견(미해결)' | '미실행';
+  cwe?: string;
+  /** 행안부·KISA 소프트웨어 보안약점 진단가이드(2021) 구현단계 항목 */
+  kisa?: { id: string; category: string; name: string } | null;
 }
 
 export type DeploymentEnvironment = '개발' | '검증' | '운영';

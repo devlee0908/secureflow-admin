@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { safeJoin, stageUploadedFiles } from '../scanners/uploadScan.js';
-import { normalizeSemgrep, normalizeOsv, cvssToSeverity } from '../scanners/externalScanners.js';
+import { normalizeSemgrep, normalizeOsv, normalizeGitleaks, cvssToSeverity, compareVersions } from '../scanners/externalScanners.js';
 import { scanDirectory } from '../scanners/realCodeScanner.js';
 
 it('safeJoin rejects traversal, absolute and drive paths', () => {
@@ -38,19 +38,28 @@ it('stageUploadedFiles writes valid files, skips unsafe/duplicate ones, and scan
   assert.throws(() => stageUploadedFiles([]), /업로드된 파일이 없습니다/);
 });
 
-it('normalizes Semgrep and OSV-Scanner JSON into findings', () => {
+it('normalizes Semgrep, OSV-Scanner and Gitleaks JSON into findings', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sf-ext-'));
   try {
     fs.writeFileSync(path.join(dir, 'app.py'), 'import os\nos.system(cmd)\n');
     const base = { projectId: 'P', createdAt: 'now' };
-    const [sg] = normalizeSemgrep({
+    const sgAll = normalizeSemgrep({
       results: [{
         check_id: 'python.lang.security.audit.dangerous-system-call',
         path: 'app.py',
         start: { line: 2 },
         extra: { message: 'Command injection', severity: 'ERROR', metadata: { cwe: ['CWE-78: OS Command Injection'], impact: 'HIGH', confidence: 'HIGH' } },
+      }, {
+        // same file+line+CWE from another pack -> merged into the first finding
+        check_id: 'python.lang.security.audit.subprocess-shell-true',
+        path: 'app.py',
+        start: { line: 2 },
+        extra: { message: 'shell=True', severity: 'WARNING', metadata: { cwe: ['CWE-78: OS Command Injection'] } },
       }],
     }, dir, base);
+    assert.equal(sgAll.length, 1);
+    const [sg] = sgAll;
+    assert.match(sg.remediationGuide, /동일 위치 탐지 규칙 2개/);
     assert.equal(sg.severity, '치명적');
     assert.equal(sg.codeSnippet, 'os.system(cmd)');
     assert.equal(sg.title, 'dangerous-system-call (CWE-78)');
@@ -60,18 +69,50 @@ it('normalizes Semgrep and OSV-Scanner JSON into findings', () => {
         source: { path: path.join(dir, 'package-lock.json') },
         packages: [{
           package: { name: 'lodash', version: '4.17.15' },
-          vulnerabilities: [{ id: 'GHSA-35jh', summary: 'Command Injection', affected: [{ ranges: [{ events: [{ introduced: '0' }, { fixed: '4.17.21' }] }] }] }],
-          groups: [{ ids: ['GHSA-35jh'], aliases: ['CVE-2021-23337'], max_severity: '7.2' }],
+          vulnerabilities: [
+            { id: 'GHSA-35jh', summary: 'Command Injection', affected: [{ ranges: [{ events: [{ introduced: '0' }, { fixed: '4.17.21' }] }] }] },
+            { id: 'GHSA-p6mc', summary: 'Prototype Pollution', affected: [{ ranges: [{ events: [{ introduced: '0' }, { fixed: '4.17.19' }] }] }] },
+          ],
+          groups: [
+            { ids: ['GHSA-35jh'], aliases: ['CVE-2021-23337'], max_severity: '7.2' },
+            { ids: ['GHSA-p6mc'], aliases: ['CVE-2020-8203'], max_severity: '5.3' },
+          ],
         }],
       }],
     }, dir, base);
-    assert.equal(osv.title, 'CVE-2021-23337: lodash@4.17.15');
+    // one finding per package@version: worst severity, highest fixed version
+    assert.equal(osv.title, 'lodash@4.17.15: 알려진 취약점 2건 (높음 1, 중간 1)');
     assert.equal(osv.severity, '높음');
     assert.equal(osv.filePath, 'package-lock.json');
-    assert.match(osv.remediationGuide, /4\.17\.21/);
+    assert.match(osv.description, /CVE-2021-23337/);
+    assert.match(osv.description, /CVE-2020-8203/);
+    assert.match(osv.remediationGuide, /4\.17\.21 이상/);
+    assert.ok(compareVersions('1.10.0', '1.9.2') > 0);
+
+    const [gl] = normalizeGitleaks([{ RuleID: 'aws-access-token', Description: 'AWS Access Key', File: path.join(dir, 'cfg.js'), StartLine: 3, Match: 'key = "REDACTED"', Entropy: 3.9 }], dir, base);
+    assert.equal(gl.filePath, 'cfg.js');
+    assert.equal(gl.severity, '치명적');
+    assert.equal(gl.cwe, 'CWE-798');
     assert.equal(cvssToSeverity('9.8'), '치명적');
     assert.equal(cvssToSeverity(''), '중간');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+it('maps findings to the 49 KISA implementation-stage weaknesses by CWE', async () => {
+  const { KISA_WEAKNESSES, kisaForCwe, withKisa } = await import('../compliance/kisaWeaknesses.js');
+  assert.equal(KISA_WEAKNESSES.length, 49);
+  const perCategory = KISA_WEAKNESSES.reduce((m, w) => ({ ...m, [w.category]: (m[w.category] || 0) + 1 }), {});
+  assert.deepEqual(Object.values(perCategory), [17, 16, 2, 3, 5, 4, 2]);
+  assert.equal(kisaForCwe('CWE-89').id, '1-1');
+  assert.equal(kisaForCwe('CWE-78: OS Command Injection').name, '운영체제 명령어 삽입');
+  assert.equal(kisaForCwe('CWE-798').name, '하드코드된 중요정보');
+  assert.equal(kisaForCwe('CWE-918').name, '서버사이드 요청 위조');
+  assert.equal(kisaForCwe('CWE-1395'), null);
+  // built-in findings carry the CWE only in the title
+  const f = withKisa({ title: 'SQL Injection 취약점 패턴 탐지 (CWE-89)' });
+  assert.equal(f.cwe, 'CWE-89');
+  assert.equal(f.kisa.name, 'SQL 삽입');
+  assert.equal(withKisa({ title: 'CKV_DOCKER_3: Dockerfile USER 미지정' }).kisa, null);
 });

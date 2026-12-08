@@ -48,9 +48,11 @@ docker compose up -d --build
 ```bash
 pip install semgrep                 # Semgrep CE: AST·Taint(데이터 흐름) 기반 SAST, 30+ 언어
 winget install Google.OSVScanner    # OSV-Scanner: 실제 CVE/GHSA DB 기반 의존성 취약점 대조
+winget install Gitleaks.Gitleaks    # Gitleaks: 150+ 종 비밀키·토큰 탐지
 ```
 - 설치 후 개발 서버를 재시작하세요. 상태는 `GET /api/scans/engines`로 확인할 수 있습니다.
-- Semgrep 규칙셋은 `SEMGREP_CONFIG`(기본 `p/default`)로, 엔진별 제한 시간은 `EXTERNAL_SCANNER_TIMEOUT_MS`(기본 120000)로 바꿀 수 있습니다.
+- Docker 이미지(`docker compose up -d --build`)에는 세 엔진이 버전 고정·체크섬 검증으로 포함되어 있습니다.
+- Semgrep 규칙셋은 `SEMGREP_CONFIG`(쉼표 구분, 기본 `p/default,p/owasp-top-ten,p/cwe-top-25`)로, 엔진별 제한 시간은 `EXTERNAL_SCANNER_TIMEOUT_MS`(기본 120000)로 바꿀 수 있습니다.
 
 ---
 

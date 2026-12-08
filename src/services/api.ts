@@ -285,7 +285,7 @@ export const api = {
     }
   },
 
-  async getScanEngines(): Promise<{ semgrep: boolean; osvScanner: boolean } | null> {
+  async getScanEngines(): Promise<{ semgrep: boolean; osvScanner: boolean; gitleaks?: boolean } | null> {
     try {
       const res = await fetch('/api/scans/engines');
       return res.ok ? await res.json() : null;

@@ -20,8 +20,10 @@ FROM node:22-slim AS runner
 # Optional OSS scan engines picked up automatically by server/scanners/externalScanners.js
 #   - Semgrep CE   : AST/taint SAST (Python venv, pinned)
 #   - OSV-Scanner  : CVE/GHSA dependency lookup (pinned release binary, SHA-256 verified)
+#   - Gitleaks     : secret detection (pinned release archive, SHA-256 verified)
 ARG SEMGREP_VERSION=1.188.0
 ARG OSV_SCANNER_VERSION=2.7.1
+ARG GITLEAKS_VERSION=8.30.1
 ARG TARGETARCH=amd64
 RUN apt-get update \
  && apt-get install -y --no-install-recommends python3 python3-venv ca-certificates curl \
@@ -36,6 +38,15 @@ RUN apt-get update \
       "https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}/osv-scanner_linux_${TARGETARCH}" \
  && echo "${OSV_SHA}  /usr/local/bin/osv-scanner" | sha256sum -c - \
  && chmod 755 /usr/local/bin/osv-scanner \
+ && case "${TARGETARCH}" in \
+      amd64) GL_ARCH=x64;   GL_SHA=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb ;; \
+      arm64) GL_ARCH=arm64; GL_SHA=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080 ;; \
+    esac \
+ && curl -fsSL -o /tmp/gitleaks.tar.gz \
+      "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_${GL_ARCH}.tar.gz" \
+ && echo "${GL_SHA}  /tmp/gitleaks.tar.gz" | sha256sum -c - \
+ && tar -xzf /tmp/gitleaks.tar.gz -C /usr/local/bin gitleaks \
+ && chmod 755 /usr/local/bin/gitleaks && rm /tmp/gitleaks.tar.gz \
  && apt-get purge -y curl && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
