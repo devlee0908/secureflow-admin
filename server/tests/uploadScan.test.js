@@ -116,3 +116,41 @@ it('maps findings to the 49 KISA implementation-stage weaknesses by CWE', async 
   assert.equal(f.kisa.name, 'SQL 삽입');
   assert.equal(withKisa({ title: 'CKV_DOCKER_3: Dockerfile USER 미지정' }).kisa, null);
 });
+
+it('summarizeUploadScan counts severities and diffs against the previous run by finding id', async () => {
+  const { summarizeUploadScan } = await import('../scanners/uploadScan.js');
+  const prev = [{ id: 'a', severity: '높음' }, { id: 'b', severity: '중간' }];
+  const cur = [{ id: 'b', severity: '중간' }, { id: 'c', severity: '치명적' }, { id: 'd', severity: '중간' }];
+  assert.deepEqual(summarizeUploadScan(cur, prev, 7), {
+    total: 3,
+    counts: { 중간: 2, 치명적: 1 },
+    filesScanned: 7,
+    diff: { added: 2, resolved: 1, persisting: 1 },
+  });
+  assert.equal(summarizeUploadScan(cur).diff, undefined);
+});
+
+it('sqlite upload snapshots round-trip and list newest first per project', async () => {
+  const { SqliteDatabaseAdapter } = await import('../db/sqliteAdapter.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sf-snap-'));
+  const db = new SqliteDatabaseAdapter(path.join(dir, 't.db'));
+  try {
+    const mk = (runId, projectId, createdAt) => ({
+      runId, projectId, projectName: projectId, actor: 'tester', createdAt,
+      summary: { total: 1, counts: { 높음: 1 }, filesScanned: 1 },
+      payload: { projectName: projectId, findings: [{ id: runId, severity: '높음', kisa: { id: '1-1' } }] },
+    });
+    db.saveUploadSnapshot(mk('R1', 'P1', '2026-12-01T00:00:00Z'));
+    db.saveUploadSnapshot(mk('R2', 'P1', '2026-12-02T00:00:00Z'));
+    db.saveUploadSnapshot(mk('R3', 'P2', '2026-12-03T00:00:00Z'));
+    assert.deepEqual(db.listUploadSnapshots('P1').map((s) => s.runId), ['R2', 'R1']);
+    assert.equal(db.listUploadSnapshots().length, 3);
+    assert.equal(db.listUploadSnapshots()[0].payload, undefined);
+    assert.equal(db.getUploadSnapshot('R1').payload.findings[0].kisa.id, '1-1');
+    assert.equal(db.getUploadSnapshot('nope'), null);
+    assert.throws(() => db.saveUploadSnapshot(mk('R1', 'P1', '2026-12-04T00:00:00Z')), /UNIQUE|PRIMARY/);
+  } finally {
+    db.db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -63,3 +63,24 @@ export function stageUploadedFiles(files) {
   }
   return { dir, written, skipped, cleanup };
 }
+
+/**
+ * Per-run summary for the history list: severity counts plus a diff against the
+ * previous run of the same project. Finding ids are deterministic (project+path+line+rule),
+ * so id equality means "same finding".
+ */
+export function summarizeUploadScan(findings, previousFindings = null, filesScanned = 0) {
+  const counts = {};
+  for (const f of findings) counts[f.severity] = (counts[f.severity] || 0) + 1;
+  const summary = { total: findings.length, counts, filesScanned };
+  if (previousFindings) {
+    const prev = new Set(previousFindings.map((f) => f.id));
+    const cur = new Set(findings.map((f) => f.id));
+    summary.diff = {
+      added: findings.filter((f) => !prev.has(f.id)).length,
+      resolved: previousFindings.filter((f) => !cur.has(f.id)).length,
+      persisting: findings.filter((f) => prev.has(f.id)).length,
+    };
+  }
+  return summary;
+}

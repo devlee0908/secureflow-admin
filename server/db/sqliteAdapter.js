@@ -231,6 +231,17 @@ export class SqliteDatabaseAdapter {
         updated_at TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS upload_scan_snapshots (
+        run_id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        project_name TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        summary_json TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_upload_snapshots_project ON upload_scan_snapshots(project_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_pipeline_runs_project ON pipeline_runs(project_id, started_at DESC);
       CREATE INDEX IF NOT EXISTS idx_findings_project_status ON findings(project_id, status);
       CREATE INDEX IF NOT EXISTS idx_reviews_project ON deployment_reviews(project_id, requested_at DESC);
@@ -775,6 +786,44 @@ export class SqliteDatabaseAdapter {
   getRunById(id) {
     const r = this.db.prepare('SELECT * FROM pipeline_runs WHERE id = ?').get(id);
     return this._mapRunRow(r);
+  }
+
+  // Upload-scan snapshots are written once per run and never updated, so old reports stay reproducible.
+  saveUploadSnapshot(s) {
+    this.db.prepare(`
+      INSERT INTO upload_scan_snapshots (run_id, project_id, project_name, actor, created_at, summary_json, payload_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(s.runId, s.projectId, s.projectName, s.actor, s.createdAt, JSON.stringify(s.summary), JSON.stringify(s.payload));
+    return s;
+  }
+
+  listUploadSnapshots(projectId) {
+    const sql = 'SELECT run_id, project_id, project_name, actor, created_at, summary_json FROM upload_scan_snapshots';
+    const rows = projectId
+      ? this.db.prepare(`${sql} WHERE project_id = ? ORDER BY created_at DESC LIMIT 500`).all(projectId)
+      : this.db.prepare(`${sql} ORDER BY created_at DESC LIMIT 500`).all();
+    return rows.map((r) => ({
+      runId: r.run_id,
+      projectId: r.project_id,
+      projectName: r.project_name,
+      actor: r.actor,
+      createdAt: r.created_at,
+      summary: JSON.parse(r.summary_json),
+    }));
+  }
+
+  getUploadSnapshot(runId) {
+    const r = this.db.prepare('SELECT * FROM upload_scan_snapshots WHERE run_id = ?').get(runId);
+    if (!r) return null;
+    return {
+      runId: r.run_id,
+      projectId: r.project_id,
+      projectName: r.project_name,
+      actor: r.actor,
+      createdAt: r.created_at,
+      summary: JSON.parse(r.summary_json),
+      payload: JSON.parse(r.payload_json),
+    };
   }
 
   saveRun(run) {

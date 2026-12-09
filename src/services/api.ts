@@ -105,6 +105,20 @@ export interface UploadScanResult {
   skipped: { path: string; reason: string }[];
 }
 
+export interface UploadScanSnapshotMeta {
+  runId: string;
+  projectId: string;
+  projectName: string;
+  actor: string;
+  createdAt: string;
+  summary: {
+    total: number;
+    counts: Record<string, number>;
+    filesScanned: number;
+    diff?: { added: number; resolved: number; persisting: number };
+  };
+}
+
 function getAuthHeaders(extra: Record<string, string> = {}): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -305,6 +319,18 @@ export const api = {
       body: JSON.stringify(payload),
     });
     await throwIfNotOk(res, '소스코드 업로드 점검에 실패했습니다');
+    return res.json();
+  },
+
+  async listUploadScans(): Promise<UploadScanSnapshotMeta[]> {
+    const res = await fetch('/api/scans/uploads', { headers: getAuthHeaders() });
+    await throwIfNotOk(res, '점검 이력을 불러오지 못했습니다');
+    return (await res.json()).snapshots;
+  },
+
+  async getUploadScan(runId: string): Promise<UploadScanSnapshotMeta & { payload: UploadScanResult }> {
+    const res = await fetch(`/api/scans/uploads/${encodeURIComponent(runId)}`, { headers: getAuthHeaders() });
+    await throwIfNotOk(res, '점검 결과를 불러오지 못했습니다');
     return res.json();
   },
 

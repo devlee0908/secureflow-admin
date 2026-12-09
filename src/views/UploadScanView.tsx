@@ -3,11 +3,12 @@ import { Breadcrumbs } from '@/components/layout/Breadcrumbs';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
-import { api, UploadScanResult } from '@/services/api';
+import { api, UploadScanResult, UploadScanSnapshotMeta } from '@/services/api';
+import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { useDevSecOps } from '@/context/DevSecOpsContext';
-import { openUploadScanReport, buildUploadScanReportHtml, SEVERITY_ORDER } from '@/lib/uploadScanReport';
+import { openUploadScanReport, downloadUploadScanReport, SEVERITY_ORDER, type ScanDiff } from '@/lib/uploadScanReport';
 import type { ActiveMenu } from '@/components/layout/Sidebar';
-import { FolderUp, FileUp, Loader2, ScanSearch, FileText, Download, ShieldAlert, X } from 'lucide-react';
+import { FolderUp, FileUp, Loader2, ScanSearch, FileText, Download, ShieldAlert, X, RefreshCw, Eye } from 'lucide-react';
 import { toast } from 'sonner';
 
 const SCAN_TYPES = ['소스코드 정적 분석', '의존성 취약점 분석', '비밀정보 탐지', '설정 오류 분석'];
@@ -34,6 +35,8 @@ function isScannable(path: string, size: number) {
   return SPECIAL_NAMES.test(name) || TEXT_EXTS.has(ext);
 }
 
+const card = 'p-4 rounded-xl bg-white dark:bg-[#0f0f11] border border-zinc-200/80 dark:border-white/[0.08]';
+
 const sevVariant = (s: string) =>
   s === '치명적' || s === '높음' ? 'danger' : s === '중간' ? 'warning' : s === '낮음' ? 'info' : 'neutral';
 
@@ -46,13 +49,11 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
   const [engines, setEngines] = useState<{ semgrep: boolean; osvScanner: boolean; gitleaks?: boolean } | null>(null);
   const [isScanning, setIsScanning] = useState(false);
   const [result, setResult] = useState<UploadScanResult | null>(null);
-  const folderRef = useRef<HTMLInputElement>(null);
+  const folderRef = useRef<HTMLInputElement | null>(null);
   const filesRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     api.getScanEngines().then(setEngines);
-    // webkitdirectory is not in React's input typings
-    folderRef.current?.setAttribute('webkitdirectory', '');
   }, []);
 
   const handlePick = (list: FileList | null) => {
@@ -86,23 +87,8 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
     }
   };
 
-  const downloadReport = () => {
-    if (!result) return;
-    const blob = new Blob([buildUploadScanReportHtml(result, currentUser.name)], { type: 'text/html;charset=utf-8' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `보안취약점진단보고서_${result.projectName}_${new Date().toISOString().slice(0, 10)}.html`;
-    a.click();
-    URL.revokeObjectURL(a.href);
-  };
-
-  const sortedFindings = useMemo(
-    () => (result ? [...result.findings].sort((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity)) : []),
-    [result],
-  );
   const totalBytes = picked.reduce((n, p) => n + p.file.size, 0);
-  const card = 'p-4 rounded-xl bg-white dark:bg-[#0f0f11] border border-zinc-200/80 dark:border-white/[0.08]';
-
+  
   return (
     <div className="space-y-6 animate-in fade-in-50 duration-200">
       <Breadcrumbs
@@ -110,6 +96,12 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
         subtitle="소스코드 폴더를 업로드하면 SAST·의존성·비밀정보·설정 오류를 진단하고 보고서를 생성합니다. 업로드 파일은 점검 직후 서버에서 삭제됩니다."
       />
 
+      <Tabs defaultValue="new" className="space-y-4">
+        <TabsList>
+          <TabsTrigger value="new">새 점검</TabsTrigger>
+          <TabsTrigger value="history">점검 이력</TabsTrigger>
+        </TabsList>
+        <TabsContent value="new" className="space-y-6">
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className={`${card} lg:col-span-2 space-y-4`}>
           <div className="space-y-1.5">
@@ -126,7 +118,7 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
           </div>
 
           <div className="flex flex-wrap gap-2">
-            <input ref={folderRef} type="file" multiple hidden onChange={(e) => { handlePick(e.target.files); e.target.value = ''; }} />
+            <input ref={(el) => { folderRef.current = el; el?.setAttribute('webkitdirectory', ''); /* not in React typings */ }} type="file" multiple hidden onChange={(e) => { handlePick(e.target.files); e.target.value = ''; }} />
             <input ref={filesRef} type="file" multiple hidden onChange={(e) => { handlePick(e.target.files); e.target.value = ''; }} />
             <Button variant="outline" onClick={() => folderRef.current?.click()} disabled={isScanning}>
               <FolderUp className="w-4 h-4 mr-1.5" /> 폴더 선택
@@ -180,72 +172,12 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
         </div>
       </div>
 
-      {result && (
-        <div className={`${card} space-y-4`}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <div className="font-semibold text-zinc-900 dark:text-white">점검 결과 · {result.projectName}</div>
-              <div className="text-xs text-zinc-500 font-mono">
-                {result.run?.id} · {result.filesWritten}개 파일 · {result.metrics?.executionDurationMs ?? '-'}ms
-              </div>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <Button size="sm" onClick={() => openUploadScanReport(result, currentUser.name)}>
-                <FileText className="w-4 h-4 mr-1.5" /> 보고서 보기
-              </Button>
-              <Button size="sm" variant="outline" onClick={downloadReport}>
-                <Download className="w-4 h-4 mr-1.5" /> 보고서 다운로드
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => onNavigate('findings')}>
-                <ShieldAlert className="w-4 h-4 mr-1.5" /> 취약점·결함 관리에서 보기
-              </Button>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-            {SEVERITY_ORDER.map((s) => (
-              <div key={s} className="rounded-lg border border-zinc-200/80 dark:border-white/[0.08] p-3">
-                <Badge variant={sevVariant(s) as any}>{s}</Badge>
-                <div className="text-2xl font-bold font-mono mt-1">{result.findings.filter((f) => f.severity === s).length}</div>
-              </div>
-            ))}
-          </div>
-
-          {sortedFindings.length === 0 ? (
-            <p className="text-sm text-emerald-600">탐지된 결함이 없습니다.</p>
-          ) : (
-            <ul className="divide-y divide-zinc-100 dark:divide-white/[0.06]">
-              {sortedFindings.map((f) => (
-                <li key={f.id}>
-                  <details className="py-2.5 group">
-                    <summary className="flex items-start gap-3 cursor-pointer list-none">
-                      <Badge variant={sevVariant(f.severity) as any} className="shrink-0">{f.severity}</Badge>
-                      <div className="min-w-0 flex-1">
-                        <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100 truncate">{f.title}</div>
-                        <div className="text-xs text-zinc-500 font-mono truncate">{f.filePath} · {f.lineNumber} · {f.tool}</div>
-                        {f.kisa && (
-                          <div className="text-[11px] text-sky-700 dark:text-sky-400 truncate">KISA {f.kisa.id} {f.kisa.name}{f.cwe ? ` · ${f.cwe}` : ''}</div>
-                        )}
-                      </div>
-                    </summary>
-                    <div className="mt-2 ml-14 space-y-2 text-xs">
-                      {f.codeSnippet && (
-                        <pre className="p-2 rounded bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200/80 dark:border-white/[0.08] whitespace-pre-wrap break-all">{f.codeSnippet}</pre>
-                      )}
-                      <p className="text-zinc-600 dark:text-zinc-400 whitespace-pre-line">{f.description}</p>
-                      <p className="text-emerald-700 dark:text-emerald-400 whitespace-pre-line">{f.remediationGuide}</p>
-                    </div>
-                  </details>
-                </li>
-              ))}
-            </ul>
-          )}
-
-          {result.skipped.length > 0 && (
-            <p className="text-xs text-zinc-500">서버에서 제외된 파일 {result.skipped.length}개 (경로·크기 제한)</p>
-          )}
-        </div>
-      )}
+      {result && <ResultPanel result={result} author={currentUser.name} onNavigate={onNavigate} />}
+        </TabsContent>
+        <TabsContent value="history">
+          <UploadScanHistory onNavigate={onNavigate} />
+        </TabsContent>
+      </Tabs>
     </div>
   );
 };
@@ -260,3 +192,221 @@ const EngineRow: React.FC<{ label: string; desc: string; on?: boolean; hint?: st
     <Badge variant={on ? 'success' : 'neutral'} className="shrink-0 whitespace-nowrap">{on ? '사용' : '미설치'}</Badge>
   </div>
 );
+
+const ResultPanel: React.FC<{
+  result: UploadScanResult;
+  author: string;
+  diff?: ScanDiff;
+  onNavigate: (menu: ActiveMenu, filter?: any) => void;
+}> = ({ result, author, diff, onNavigate }) => {
+  const sortedFindings = useMemo(
+    () => [...result.findings].sort((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity)),
+    [result],
+  );
+  return (
+      <div className={`${card} space-y-4`}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="font-semibold text-zinc-900 dark:text-white">점검 결과 · {result.projectName}</div>
+            <div className="text-xs text-zinc-500 font-mono">
+              {result.run?.id} · {result.filesWritten}개 파일 · {result.metrics?.executionDurationMs ?? '-'}ms
+              {diff && ` · 직전 회차 대비 신규 ${diff.added} · 해결 ${diff.resolved} · 유지 ${diff.persisting}`}
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" onClick={() => openUploadScanReport(result, author, diff)}>
+              <FileText className="w-4 h-4 mr-1.5" /> 보고서 보기
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => downloadUploadScanReport(result, author, diff)}>
+              <Download className="w-4 h-4 mr-1.5" /> 보고서 다운로드
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => onNavigate('findings')}>
+              <ShieldAlert className="w-4 h-4 mr-1.5" /> 취약점·결함 관리에서 보기
+            </Button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+          {SEVERITY_ORDER.map((s) => (
+            <div key={s} className="rounded-lg border border-zinc-200/80 dark:border-white/[0.08] p-3">
+              <Badge variant={sevVariant(s) as any}>{s}</Badge>
+              <div className="text-2xl font-bold font-mono mt-1">{result.findings.filter((f) => f.severity === s).length}</div>
+            </div>
+          ))}
+        </div>
+
+        {sortedFindings.length === 0 ? (
+          <p className="text-sm text-emerald-600">탐지된 결함이 없습니다.</p>
+        ) : (
+          <ul className="divide-y divide-zinc-100 dark:divide-white/[0.06]">
+            {sortedFindings.map((f) => (
+              <li key={f.id}>
+                <details className="py-2.5 group">
+                  <summary className="flex items-start gap-3 cursor-pointer list-none">
+                    <Badge variant={sevVariant(f.severity) as any} className="shrink-0">{f.severity}</Badge>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100 truncate">{f.title}</div>
+                      <div className="text-xs text-zinc-500 font-mono truncate">{f.filePath} · {f.lineNumber} · {f.tool}</div>
+                      {f.kisa && (
+                        <div className="text-[11px] text-sky-700 dark:text-sky-400 truncate">KISA {f.kisa.id} {f.kisa.name}{f.cwe ? ` · ${f.cwe}` : ''}</div>
+                      )}
+                    </div>
+                  </summary>
+                  <div className="mt-2 ml-14 space-y-2 text-xs">
+                    {f.codeSnippet && (
+                      <pre className="p-2 rounded bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200/80 dark:border-white/[0.08] whitespace-pre-wrap break-all">{f.codeSnippet}</pre>
+                    )}
+                    <p className="text-zinc-600 dark:text-zinc-400 whitespace-pre-line">{f.description}</p>
+                    <p className="text-emerald-700 dark:text-emerald-400 whitespace-pre-line">{f.remediationGuide}</p>
+                  </div>
+                </details>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {result.skipped.length > 0 && (
+          <p className="text-xs text-zinc-500">서버에서 제외된 파일 {result.skipped.length}개 (경로·크기 제한)</p>
+        )}
+      </div>
+  );
+};
+
+type Snapshot = UploadScanSnapshotMeta & { payload: UploadScanResult };
+
+const UploadScanHistory: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: any) => void }> = ({ onNavigate }) => {
+  const [list, setList] = useState<UploadScanSnapshotMeta[] | null>(null);
+  const [project, setProject] = useState('');
+  const [query, setQuery] = useState('');
+  const [selected, setSelected] = useState<Snapshot | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const cache = useRef(new Map<string, Snapshot>());
+
+  const load = () => {
+    setList(null);
+    api.listUploadScans().then(setList).catch((err) => { setList([]); toast.error(err?.message); });
+  };
+  useEffect(load, []);
+
+  const projects = useMemo(
+    () => Array.from(new Map((list || []).map((s) => [s.projectId, s.projectName])).entries()),
+    [list],
+  );
+  const rows = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return (list || []).filter(
+      (s) => (!project || s.projectId === project) && (!q || `${s.projectName} ${s.actor} ${s.runId}`.toLowerCase().includes(q)),
+    );
+  }, [list, project, query]);
+
+  const withSnapshot = async (runId: string, fn: (s: Snapshot) => void) => {
+    setBusyId(runId);
+    try {
+      let snap = cache.current.get(runId);
+      if (!snap) {
+        snap = await api.getUploadScan(runId);
+        cache.current.set(runId, snap);
+      }
+      fn(snap);
+    } catch (err: any) {
+      toast.error(err?.message || '점검 결과를 불러오지 못했습니다.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const th = 'px-3 py-2 text-left text-[11px] font-semibold text-zinc-500 whitespace-nowrap';
+  const td = 'px-3 py-2 align-middle whitespace-nowrap';
+
+  return (
+    <div className="space-y-4">
+      <div className={`${card} space-y-3`}>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="점검 대상 필터"
+            className="h-9 rounded-md border border-zinc-200 dark:border-white/[0.08] bg-transparent px-2 text-sm"
+            value={project}
+            onChange={(e) => setProject(e.target.value)}
+          >
+            <option value="">전체 대상 ({projects.length})</option>
+            {projects.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+          </select>
+          <Input className="max-w-xs" placeholder="대상·실행자·점검 ID 검색" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <Button variant="outline" size="sm" onClick={load}><RefreshCw className="w-4 h-4 mr-1.5" /> 새로고침</Button>
+          <span className="text-xs text-zinc-500 ml-auto">{rows.length}건</span>
+        </div>
+
+        {list === null ? (
+          <div className="text-sm text-zinc-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> 불러오는 중…</div>
+        ) : rows.length === 0 ? (
+          <p className="text-sm text-zinc-500">점검 이력이 없습니다. 이력은 이 기능 배포 이후 실행한 점검부터 저장됩니다.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="border-b border-zinc-200/80 dark:border-white/[0.08]">
+                <tr>
+                  <th className={th}>점검 일시</th>
+                  <th className={th}>대상</th>
+                  <th className={th}>실행자</th>
+                  <th className={th}>파일</th>
+                  {SEVERITY_ORDER.slice(0, 4).map((s) => <th key={s} className={th}>{s}</th>)}
+                  <th className={th}>전체</th>
+                  <th className={th}>직전 회차 대비</th>
+                  <th className={th}><span className="sr-only">작업</span></th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-100 dark:divide-white/[0.06]">
+                {rows.map((s) => (
+                  <tr key={s.runId} className={selected?.runId === s.runId ? 'bg-zinc-50 dark:bg-white/[0.03]' : ''}>
+                    <td className={td}>
+                      <div>{new Date(s.createdAt).toLocaleString('ko-KR')}</div>
+                      <div className="text-[11px] text-zinc-400 font-mono">{s.runId}</div>
+                    </td>
+                    <td className={td}>{s.projectName}</td>
+                    <td className={td}>{s.actor}</td>
+                    <td className={`${td} font-mono`}>{s.summary.filesScanned}</td>
+                    {SEVERITY_ORDER.slice(0, 4).map((sev) => (
+                      <td key={sev} className={`${td} font-mono`}>
+                        {s.summary.counts[sev] ? <Badge variant={sevVariant(sev) as any}>{s.summary.counts[sev]}</Badge> : <span className="text-zinc-300">0</span>}
+                      </td>
+                    ))}
+                    <td className={`${td} font-mono font-semibold`}>{s.summary.total}</td>
+                    <td className={`${td} text-xs`}>
+                      {s.summary.diff ? (
+                        <span>
+                          <span className="text-rose-600">신규 {s.summary.diff.added}</span>
+                          {' · '}<span className="text-emerald-600">해결 {s.summary.diff.resolved}</span>
+                          {' · '}<span className="text-zinc-500">유지 {s.summary.diff.persisting}</span>
+                        </span>
+                      ) : <span className="text-zinc-400">최초 점검</span>}
+                    </td>
+                    <td className={`${td} text-right`}>
+                      <div className="inline-flex gap-1">
+                        <Button size="sm" variant="ghost" disabled={busyId === s.runId} aria-label="결과 보기"
+                          onClick={() => withSnapshot(s.runId, setSelected)}>
+                          {busyId === s.runId ? <Loader2 className="w-4 h-4 animate-spin" /> : <Eye className="w-4 h-4" />}
+                        </Button>
+                        <Button size="sm" variant="ghost" disabled={busyId === s.runId} aria-label="보고서 보기"
+                          onClick={() => withSnapshot(s.runId, (x) => openUploadScanReport(x.payload, x.actor, x.summary.diff))}>
+                          <FileText className="w-4 h-4" />
+                        </Button>
+                        <Button size="sm" variant="ghost" disabled={busyId === s.runId} aria-label="보고서 다운로드"
+                          onClick={() => withSnapshot(s.runId, (x) => downloadUploadScanReport(x.payload, x.actor, x.summary.diff))}>
+                          <Download className="w-4 h-4" />
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {selected && (
+        <ResultPanel result={selected.payload} author={selected.actor} diff={selected.summary.diff} onNavigate={onNavigate} />
+      )}
+    </div>
+  );
+};

@@ -31,6 +31,7 @@ export class PostgresDatabaseAdapter {
       reviews: new Map(),
       dlq: new Map(),
       configs: new Map(),
+      uploadSnapshots: new Map(),
     };
 
     this.init();
@@ -348,6 +349,24 @@ export class PostgresDatabaseAdapter {
 
   getRunById(id) {
     return this.mockStore.runs.get(id) || null;
+  }
+
+  saveUploadSnapshot(s) {
+    this.mockStore.uploadSnapshots.set(s.runId, structuredClone(s));
+    return s;
+  }
+
+  listUploadSnapshots(projectId) {
+    return Array.from(this.mockStore.uploadSnapshots.values())
+      .filter((s) => !projectId || s.projectId === projectId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 500)
+      .map(({ payload, ...rest }) => rest);
+  }
+
+  getUploadSnapshot(runId) {
+    const s = this.mockStore.uploadSnapshots.get(runId);
+    return s ? structuredClone(s) : null;
   }
 
   saveRun(run) {

@@ -18,14 +18,17 @@ const SEV_STYLE: Record<string, string> = {
 };
 
 /** Self-contained printable HTML report (browser "Print → Save as PDF" for a PDF copy). */
-export function buildUploadScanReportHtml(result: UploadScanResult, author: string): string {
+export type ScanDiff = { added: number; resolved: number; persisting: number };
+
+export function buildUploadScanReportHtml(result: UploadScanResult, author: string, diff?: ScanDiff): string {
   const e = (v: unknown) => escapeHtml(String(v ?? ''));
   const findings = [...result.findings].sort(
     (a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity),
   );
   const counts = SEVERITY_ORDER.map((s) => [s, findings.filter((f) => f.severity === s).length] as const);
   const engines = Object.entries(result.metrics?.engines || {});
-  const now = new Date().toISOString().replace('T', ' ').slice(0, 19);
+  // Scan time, not report time: history reports are regenerated later.
+  const now = result.run?.startedAt || new Date().toISOString().replace('T', ' ').slice(0, 19);
   const kisaRows = Object.values(
     findings.reduce<Record<string, { id: string; category: string; name: string; n: number; worst: string }>>((m, f) => {
       if (!f.kisa) return m;
@@ -80,6 +83,7 @@ export function buildUploadScanReportHtml(result: UploadScanResult, author: stri
   <div><b>진단자</b>${e(author)}</div><div><b>종합 판정</b>${e(verdict)}</div>
   <div><b>점검 파일</b>${e(result.filesWritten)}개 (제외 ${e(result.skipped.length)}개)</div>
   <div><b>소요 시간</b>${e(result.metrics?.executionDurationMs ?? '-')}ms</div>
+  ${diff ? `<div><b>직전 회차 대비</b>신규 ${diff.added} · 해결 ${diff.resolved} · 유지 ${diff.persisting}</div>` : ''}
 </div>
 <h2>심각도별 요약 (총 ${findings.length}건)</h2>
 <div class="cards">${counts.map(([s, n]) => `<div class="card" style="${SEV_STYLE[s]}">${e(s)}<div>${n}</div></div>`).join('')}</div>
@@ -98,9 +102,19 @@ ${findings.length ? `<table><thead><tr><th>#</th><th>심각도</th><th>유형/�
 </body></html>`;
 }
 
-export function openUploadScanReport(result: UploadScanResult, author: string) {
-  const blob = new Blob([buildUploadScanReportHtml(result, author)], { type: 'text/html;charset=utf-8' });
+export function openUploadScanReport(result: UploadScanResult, author: string, diff?: ScanDiff) {
+  const blob = new Blob([buildUploadScanReportHtml(result, author, diff)], { type: 'text/html;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   window.open(url, '_blank', 'noopener');
   setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+export function downloadUploadScanReport(result: UploadScanResult, author: string, diff?: ScanDiff) {
+  const blob = new Blob([buildUploadScanReportHtml(result, author, diff)], { type: 'text/html;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  const day = String(result.run?.startedAt || new Date().toISOString()).slice(0, 10);
+  a.download = `보안취약점진단보고서_${result.projectName}_${day}_${result.run?.id || ''}.html`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }

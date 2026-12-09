@@ -8,7 +8,7 @@ import { vaultService } from './vault.js';
 import { securityGuard } from './securityGuard.js';
 import { sbomGenerator } from './sbomGenerator.js';
 import { authService } from './auth.js';
-import { stageUploadedFiles, MAX_UPLOAD_BODY_BYTES } from './scanners/uploadScan.js';
+import { stageUploadedFiles, summarizeUploadScan, MAX_UPLOAD_BODY_BYTES } from './scanners/uploadScan.js';
 import { getExternalEngineStatus } from './scanners/externalScanners.js';
 
 const GITHUB_WEBHOOK_SECRET = process.env.GITHUB_WEBHOOK_SECRET || 'secureflow-secret-key-2026';
@@ -317,7 +317,7 @@ export function apiMiddleware(req, res, next) {
           sseService.broadcast('audit_logged', { log: audit });
           sseService.broadcast('scanner_job_completed', { run: savedRun, metrics });
 
-          return sendJson(res, 201, {
+          const payload = {
             success: true,
             projectId,
             projectName,
@@ -326,10 +326,51 @@ export function apiMiddleware(req, res, next) {
             metrics,
             filesWritten: staged.written,
             skipped: staged.skipped,
+          };
+          const [prevMeta] = dbService.listUploadSnapshots(projectId);
+          const prevFindings = prevMeta ? dbService.getUploadSnapshot(prevMeta.runId)?.payload?.findings || [] : null;
+          dbService.saveUploadSnapshot({
+            runId: savedRun.id,
+            projectId,
+            projectName,
+            actor: actorName,
+            createdAt: new Date().toISOString(),
+            summary: summarizeUploadScan(findings, prevFindings, staged.written),
+            payload,
           });
+
+          return sendJson(res, 201, payload);
         } finally {
           staged.cleanup();
         }
+      }
+
+      // Upload-scan history: list of immutable per-run snapshots
+      if (pathname === '/api/scans/uploads' && req.method === 'GET') {
+        if (!enforceRbac(req, res, pathname, ['group_admin', 'entity_manager', 'developer'])) return;
+        const projectId = url.searchParams.get('projectId') || undefined;
+        return sendJson(res, 200, { snapshots: dbService.listUploadSnapshots(projectId) });
+      }
+
+      // Upload-scan history: one run's full snapshot (findings as they were at scan time)
+      if (pathname.startsWith('/api/scans/uploads/') && req.method === 'GET') {
+        const rbac = enforceRbac(req, res, pathname, ['group_admin', 'entity_manager', 'developer']);
+        if (!rbac) return;
+        const runId = decodeURIComponent(pathname.slice('/api/scans/uploads/'.length));
+        const snap = dbService.getUploadSnapshot(runId);
+        if (!snap) return sendJson(res, 404, { error: 'Not Found', message: '점검 이력을 찾을 수 없습니다.' });
+        const audit = dbService.saveAuditLog({
+          actorId: rbac.user?.id || 'sec-admin',
+          actorName: rbac.user?.name || '보안운영자',
+          actorRole: rbac.user?.roleLabel || '보안담당자',
+          actionType: 'SOURCE_UPLOAD_SCAN_VIEW',
+          category: 'SECURITY_GATE',
+          targetResource: runId,
+          details: { projectId: snap.projectId, projectName: snap.projectName },
+          resultStatus: '성공',
+        });
+        sseService.broadcast('audit_logged', { log: audit });
+        return sendJson(res, 200, snap);
       }
 
       // Manual / Scheduled Worker Thread Scan Dispatch Endpoint
