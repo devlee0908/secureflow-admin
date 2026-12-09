@@ -154,3 +154,18 @@ it('sqlite upload snapshots round-trip and list newest first per project', async
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it('scanDirectory reports progress for the built-in engine and every external engine stage', () => {
+  const staged = stageUploadedFiles([{ path: 'p/a.js', content: 'eval(req.body.x);\n' }]);
+  try {
+    const events = [];
+    scanDirectory({ targetDir: staged.dir, scanTypes: ['소스코드 정적 분석'], onProgress: (e) => events.push(e) });
+    assert.deepEqual(events.slice(0, 2).map((e) => [e.stage, e.status]), [['builtin', 'running'], ['builtin', 'done']]);
+    const last = Object.fromEntries(events.map((e) => [e.stage, e.status]));
+    assert.deepEqual(Object.keys(last).sort(), ['builtin', 'gitleaks', 'osv', 'semgrep']);
+    assert.equal(last.osv, 'skipped'); // SCA not selected
+    assert.equal(last.gitleaks, 'skipped'); // secret scan not selected
+  } finally {
+    staged.cleanup();
+  }
+});

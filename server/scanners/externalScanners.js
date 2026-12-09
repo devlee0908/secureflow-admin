@@ -241,13 +241,23 @@ const errText = (err) => `error: ${String(err?.message || err).split('\n')[0].sl
 
 /**
  * Run every available external engine on targetDir.
- * Returns { findings, engines: { semgrep|osvScanner|gitleaks: 'ok'|'unavailable'|'skipped'|'error: ...' } }.
+ * Returns { findings, engines: { semgrep|osvScanner|gitleaks: 'ok'|'unavailable'|'skipped'|'no-lockfile'|'error: ...' } }.
+ * onProgress({ stage, status: 'running'|'done'|'skipped'|'error', count?, detail? }) is called around each engine.
  */
-export function runExternalEngines(targetDir, base, { sast = true, sca = true, secret = true } = {}) {
+export function runExternalEngines(targetDir, base, { sast = true, sca = true, secret = true } = {}, onProgress = () => {}) {
   const findings = [];
   const engines = {};
+  let before = 0;
+  const start = (stage) => { before = findings.length; onProgress({ stage, status: 'running' }); };
+  const finish = (stage, state) => onProgress({
+    stage,
+    status: state === 'ok' ? 'done' : ['unavailable', 'skipped', 'no-lockfile'].includes(state) ? 'skipped' : 'error',
+    count: state === 'ok' ? findings.length - before : 0,
+    detail: state,
+  });
 
   if (sast && isAvailable('semgrep')) {
+    start('semgrep');
     try {
       const args = ['scan', ...SEMGREP_CONFIGS.flatMap((c) => ['--config', c]), '--json', '--metrics=off', '--quiet', '--disable-version-check', '.'];
       findings.push(...normalizeSemgrep(runJson('semgrep', args, targetDir), targetDir, base));
@@ -258,21 +268,26 @@ export function runExternalEngines(targetDir, base, { sast = true, sca = true, s
   } else {
     engines.semgrep = sast ? 'unavailable' : 'skipped';
   }
+  finish('semgrep', engines.semgrep);
 
   if (sca && isAvailable('osv-scanner')) {
+    start('osv');
     try {
       const json = runJson('osv-scanner', ['scan', 'source', '-r', '--format', 'json', '.'], targetDir, [0, 1]);
       findings.push(...normalizeOsv(json, targetDir, base));
       engines.osvScanner = 'ok';
     } catch (err) {
-      // exit 128 = no lockfile/manifest found in the tree: nothing to check, not a failure.
-      engines.osvScanner = err?.status === 128 ? 'ok' : errText(err);
+      // exit 128 = no lockfile in the tree (e.g. bare package.json). Not a failure, but OSV checked nothing,
+      // so it must not replace the built-in SCA findings.
+      engines.osvScanner = err?.status === 128 ? 'no-lockfile' : errText(err);
     }
   } else {
     engines.osvScanner = sca ? 'unavailable' : 'skipped';
   }
+  finish('osv', engines.osvScanner);
 
   if (secret && isAvailable('gitleaks')) {
+    start('gitleaks');
     // Report goes to a temp file outside the scanned tree so it is never scanned itself.
     const reportPath = path.join(os.tmpdir(), `gitleaks-${crypto.randomBytes(6).toString('hex')}.json`);
     try {
@@ -295,6 +310,7 @@ export function runExternalEngines(targetDir, base, { sast = true, sca = true, s
   } else {
     engines.gitleaks = secret ? 'unavailable' : 'skipped';
   }
+  finish('gitleaks', engines.gitleaks);
 
   return { findings, engines };
 }

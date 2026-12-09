@@ -29,7 +29,7 @@ function calculateShannonEntropy(str) {
 }
 
 // Deep regex, AST-pattern, SCA, Secret & IaC scanning (Real file scan + webhook event rules)
-function performDeepSecurityScan(eventData) {
+function performDeepSecurityScan(eventData, onProgress = () => {}) {
   const t0 = performance.now();
   const {
     scanId,
@@ -74,6 +74,7 @@ function performDeepSecurityScan(eventData) {
         scanRunId: scanId || `SCN-${Date.now()}`,
         commitId: commitId.substring(0, 7),
         scanTypes,
+        onProgress,
       });
 
       const critCount = realRes.findings.filter((f) => f.severity === '치명적').length;
@@ -389,7 +390,8 @@ if (parentPort) {
   parentPort.on('message', (message) => {
     try {
       const { jobId, eventData } = message;
-      const result = performDeepSecurityScan(eventData);
+      // Progress messages reach the main thread immediately, even while this thread is blocked in execFileSync.
+      const result = performDeepSecurityScan(eventData, (progress) => parentPort.postMessage({ jobId, progress }));
       parentPort.postMessage({
         jobId,
         success: true,

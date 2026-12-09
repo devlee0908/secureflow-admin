@@ -250,6 +250,19 @@ export function apiMiddleware(req, res, next) {
           return sendJson(res, err.statusCode || 400, { error: 'Invalid Upload', message: err.message });
         }
 
+        // Accept: application/x-ndjson streams one JSON line per stage, then {type:'result'}; otherwise plain JSON.
+        const streaming = String(req.headers.accept || '').includes('application/x-ndjson');
+        const emit = (obj) => { if (streaming && !res.writableEnded) res.write(JSON.stringify(obj) + '\n'); };
+        if (streaming) {
+          res.writeHead(200, {
+            'Content-Type': 'application/x-ndjson; charset=utf-8',
+            'Cache-Control': 'no-cache',
+            'X-Accel-Buffering': 'no',
+            ...securityGuard.getSecurityHeaders(res._rateLimit),
+          });
+          emit({ type: 'progress', stage: 'stage', status: 'done', count: staged.written, detail: `${staged.written}개 파일 격리 저장 · 제외 ${staged.skipped.length}개` });
+        }
+
         try {
           const scanId = `SCN-UPL-${Date.now()}`;
           // pipeline_runs.project_id is a FK: register the upload target as a project on first scan.
@@ -285,8 +298,9 @@ export function apiMiddleware(req, res, next) {
             realScan: true,
             localWorkspaceDir: staged.dir,
             allowClone: false,
-          });
+          }, undefined, (progress) => emit({ type: 'progress', ...progress }));
 
+          emit({ type: 'progress', stage: 'save', status: 'running' });
           const savedRun = dbService.saveRun({
             ...evaluatedRun,
             id: scanId,
@@ -339,7 +353,14 @@ export function apiMiddleware(req, res, next) {
             payload,
           });
 
-          return sendJson(res, 201, payload);
+          if (!streaming) return sendJson(res, 201, payload);
+          emit({ type: 'progress', stage: 'save', status: 'done', count: findings.length });
+          emit({ type: 'result', result: payload });
+          return res.end();
+        } catch (err) {
+          if (!streaming) throw err;
+          emit({ type: 'error', message: err.message || '점검 중 오류가 발생했습니다.' });
+          return res.end();
         } finally {
           staged.cleanup();
         }

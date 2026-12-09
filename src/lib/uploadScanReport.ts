@@ -94,7 +94,7 @@ ${kisaRows.length ? `<table><thead><tr><th>항목</th><th>분류</th><th>보안�
 <p style="color:#64748b;font-size:11px">49개 항목 중 ${kisaRows.length}개 항목 해당 · 항목 외 결함 ${unmapped}건(의존성 취약점·설정 오류 등은 구현단계 49개 항목에 포함되지 않음). 기준: 소프트웨어 보안약점 진단가이드(2021), CWE 기준 자동 매핑.</p>
 <h2>진단 엔진</h2>
 <div>내장 규칙 엔진(SAST·Secret·SCA·IaC) 사용${engines
-    .map(([k, v]) => ` · ${e(ENGINE_LABELS[k] || k)}: ${v === 'ok' ? '사용' : v === 'unavailable' ? '미설치' : e(v)}`)
+    .map(([k, v]) => ` · ${e(ENGINE_LABELS[k] || k)}: ${v === 'ok' ? '사용' : v === 'unavailable' ? '미설치' : v === 'no-lockfile' ? '잠금 파일 없음(내장 SCA로 대체)' : e(v)}`)
     .join('')}</div>
 <h2>상세 결함 목록</h2>
 ${findings.length ? `<table><thead><tr><th>#</th><th>심각도</th><th>유형/도구</th><th>결함 내용</th><th>조치 방안</th></tr></thead><tbody>${rows}</tbody></table>` : '<p>탐지된 결함이 없습니다.</p>'}

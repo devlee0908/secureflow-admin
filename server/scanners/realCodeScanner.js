@@ -204,8 +204,10 @@ export function scanDirectory({
   commitId = 'HEAD',
   scanTypes = ['소스코드 정적 분석', '의존성 취약점 분석', '비밀정보 탐지', '설정 오류 분석'],
   externalEngines = true,
+  onProgress = () => {},
 }) {
   const t0 = performance.now();
+  onProgress({ stage: 'builtin', status: 'running' });
   const files = walkFiles(targetDir);
   const findings = [];
   const counts = { sast: 0, sca: 0, secret: 0, iac: 0 };
@@ -437,6 +439,8 @@ export function scanDirectory({
     }
   }
 
+  onProgress({ stage: 'builtin', status: 'done', count: findings.length, detail: `${files.length}개 파일` });
+
   let engines = {};
   let allFindings = findings;
   if (externalEngines) {
@@ -445,7 +449,7 @@ export function scanDirectory({
       assignee: '보안담당자', status: '신규', createdAt: nowStr,
       dueDate: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
       rescanResult: '미실행',
-    }, { sast: enableSast, sca: enableSca, secret: enableSecret });
+    }, { sast: enableSast, sca: enableSca, secret: enableSecret }, onProgress);
     engines = ext.engines;
     // OSV-Scanner checks the full CVE DB, so it supersedes the built-in 4-package list.
     if (engines.osvScanner === 'ok') allFindings = allFindings.filter((f) => f.scanType !== '의존성 취약점 분석');

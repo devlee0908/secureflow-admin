@@ -105,6 +105,13 @@ export interface UploadScanResult {
   skipped: { path: string; reason: string }[];
 }
 
+export interface ScanProgress {
+  stage: string;
+  status: 'running' | 'done' | 'skipped' | 'error';
+  count?: number;
+  detail?: string;
+}
+
 export interface UploadScanSnapshotMeta {
   runId: string;
   projectId: string;
@@ -312,14 +319,33 @@ export const api = {
     projectName: string;
     scanTypes: string[];
     files: { path: string; content: string }[];
-  }): Promise<UploadScanResult> {
+  }, onProgress?: (p: ScanProgress) => void): Promise<UploadScanResult> {
     const res = await fetch('/api/scans/upload', {
       method: 'POST',
-      headers: getAuthHeaders(),
+      headers: getAuthHeaders({ Accept: 'application/x-ndjson' }),
       body: JSON.stringify(payload),
     });
     await throwIfNotOk(res, '소스코드 업로드 점검에 실패했습니다');
-    return res.json();
+    if (!res.body || !res.headers.get('content-type')?.includes('ndjson')) return res.json();
+    // One JSON object per line: progress events, then {type:'result'} or {type:'error'}.
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buf = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += value;
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.type === 'progress') onProgress?.(msg);
+        else if (msg.type === 'result') return msg.result;
+        else if (msg.type === 'error') throw new Error(msg.message);
+      }
+    }
+    throw new Error('점검 결과를 받지 못했습니다 (연결 종료).');
   },
 
   async listUploadScans(): Promise<UploadScanSnapshotMeta[]> {

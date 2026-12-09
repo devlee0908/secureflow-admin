@@ -9,6 +9,7 @@ import { useDevSecOps } from '@/context/DevSecOpsContext';
 import { openUploadScanReport, downloadUploadScanReport, SEVERITY_ORDER, type ScanDiff } from '@/lib/uploadScanReport';
 import type { ActiveMenu } from '@/components/layout/Sidebar';
 import { readZip } from '@/lib/unzip';
+import { UploadScanProgress, applyProgress, initialSteps, type ScanSteps, type StepState, type StepStatus } from './UploadScanProgress';
 import { FolderUp, FileUp, FileArchive, Loader2, ScanSearch, FileText, Download, ShieldAlert, X, RefreshCw, Eye } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -55,6 +56,7 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
   const filesRef = useRef<HTMLInputElement>(null);
   const zipRef = useRef<HTMLInputElement>(null);
   const [isUnzipping, setIsUnzipping] = useState(false);
+  const [progress, setProgress] = useState<{ steps: ScanSteps; startedAt: number; endedAt?: number } | null>(null);
 
   useEffect(() => {
     api.getScanEngines().then(setEngines);
@@ -70,6 +72,7 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
     setPicked(ok);
     setIgnoredCount(ignored);
     setResult(null);
+    setProgress(null);
     if (!projectName && defaultName) setProjectName(defaultName);
   };
 
@@ -116,13 +119,29 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
     if (picked.length === 0) return toast.error('점검할 소스코드 폴더 또는 파일을 선택하세요.');
     if (scanTypes.length === 0) return toast.error('점검 유형을 하나 이상 선택하세요.');
     setIsScanning(true);
+    setResult(null);
+    let current = 'read';
+    const mark = (stage: string, status: StepStatus, extra?: Partial<StepState>) => {
+      if (status === 'running') current = stage;
+      setProgress((p) => p && { ...p, steps: applyProgress(p.steps, stage, status, extra) });
+    };
+    setProgress({ steps: applyProgress(initialSteps(), 'read', 'running'), startedAt: Date.now() });
     try {
       const files = await Promise.all(picked.map(async (p) => ({ path: p.path, content: await p.file.text() })));
-      const res = await api.uploadSourceScan({ projectName: projectName || '업로드 소스코드', scanTypes, files });
+      mark('read', 'done', { count: files.length });
+      mark('upload', 'running');
+      let uploaded = false;
+      const res = await api.uploadSourceScan({ projectName: projectName || '업로드 소스코드', scanTypes, files }, (ev) => {
+        if (!uploaded) { uploaded = true; mark('upload', 'done', { count: files.length }); }
+        mark(ev.stage, ev.status, { count: ev.count, detail: ev.detail });
+      });
+      setProgress((p) => p && { ...p, endedAt: Date.now() });
       setResult(res);
       invalidateCache('findings');
       toast.success(`점검 완료: ${res.findings.length}건의 결함이 탐지되었습니다.`);
     } catch (err: any) {
+      mark(current, 'error', { detail: err?.message });
+      setProgress((p) => p && { ...p, endedAt: Date.now() });
       toast.error(err?.message || '업로드 점검에 실패했습니다.');
     } finally {
       setIsScanning(false);
@@ -173,7 +192,7 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
               {isUnzipping ? <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> : <FileArchive className="w-4 h-4 mr-1.5" />} ZIP 선택
             </Button>
             {picked.length > 0 && (
-              <Button variant="ghost" onClick={() => { setPicked([]); setIgnoredCount(0); setResult(null); }} disabled={isScanning}>
+              <Button variant="ghost" onClick={() => { setPicked([]); setIgnoredCount(0); setResult(null); setProgress(null); }} disabled={isScanning}>
                 <X className="w-4 h-4 mr-1" /> 선택 해제
               </Button>
             )}
@@ -204,7 +223,7 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
 
           <Button onClick={handleScan} disabled={isScanning || picked.length === 0}>
             {isScanning ? <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> : <ScanSearch className="w-4 h-4 mr-1.5" />}
-            {isScanning ? '점검 중… (Semgrep 사용 시 최초 1회 규칙 다운로드로 1~2분 소요)' : '취약점 점검 시작'}
+            {isScanning ? '점검 중…' : '취약점 점검 시작'}
           </Button>
         </div>
 
@@ -218,6 +237,7 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
         </div>
       </div>
 
+      {progress && <UploadScanProgress className={card} steps={progress.steps} startedAt={progress.startedAt} endedAt={progress.endedAt} />}
       {result && <ResultPanel result={result} author={currentUser.name} onNavigate={onNavigate} />}
         </TabsContent>
         <TabsContent value="history">

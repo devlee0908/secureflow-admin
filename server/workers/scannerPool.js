@@ -90,6 +90,10 @@ export class ScannerWorkerPool {
     const { jobId, success, run, findings, metrics, error } = result;
     const active = this.activeJobs.get(jobId);
     if (!active) return;
+    if (result.progress) {
+      try { active.onProgress?.(result.progress); } catch {}
+      return;
+    }
 
     clearTimeout(active.timer);
     this.activeJobs.delete(jobId);
@@ -145,7 +149,7 @@ export class ScannerWorkerPool {
    * Returns a Promise that resolves with the evaluated run and execution metrics.
    */
   // ponytail: one generous timeout for all jobs (Semgrep rule download + scan); per-job budgets if hung workers matter
-  dispatch(eventData, timeoutMs = 240000) {
+  dispatch(eventData, timeoutMs = 240000, onProgress) {
     this.ensureInitialized();
     this.stats.totalDispatched += 1;
 
@@ -173,6 +177,7 @@ export class ScannerWorkerPool {
         jobId,
         eventData,
         timeoutMs,
+        onProgress,
         resolve,
         reject,
         enqueuedAt: Date.now(),
@@ -192,7 +197,7 @@ export class ScannerWorkerPool {
     const task = this.queue.shift();
     if (!task) return;
 
-    const { jobId, eventData, timeoutMs, resolve, reject } = task;
+    const { jobId, eventData, timeoutMs, onProgress, resolve, reject } = task;
 
     idleWorker.isBusy = true;
     idleWorker.currentJobId = jobId;
@@ -211,7 +216,7 @@ export class ScannerWorkerPool {
       this.processQueue();
     }, timeoutMs);
 
-    this.activeJobs.set(jobId, { workerEntry: idleWorker, resolve, reject, timer });
+    this.activeJobs.set(jobId, { workerEntry: idleWorker, resolve, reject, timer, onProgress });
 
     idleWorker.worker.postMessage({
       jobId,
