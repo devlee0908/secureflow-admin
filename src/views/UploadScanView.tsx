@@ -8,7 +8,8 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { useDevSecOps } from '@/context/DevSecOpsContext';
 import { openUploadScanReport, downloadUploadScanReport, SEVERITY_ORDER, type ScanDiff } from '@/lib/uploadScanReport';
 import type { ActiveMenu } from '@/components/layout/Sidebar';
-import { FolderUp, FileUp, Loader2, ScanSearch, FileText, Download, ShieldAlert, X, RefreshCw, Eye } from 'lucide-react';
+import { readZip } from '@/lib/unzip';
+import { FolderUp, FileUp, FileArchive, Loader2, ScanSearch, FileText, Download, ShieldAlert, X, RefreshCw, Eye } from 'lucide-react';
 import { toast } from 'sonner';
 
 const SCAN_TYPES = ['소스코드 정적 분석', '의존성 취약점 분석', '비밀정보 탐지', '설정 오류 분석'];
@@ -21,6 +22,7 @@ const TEXT_EXTS = new Set([
 const SPECIAL_NAMES = /^(dockerfile|gemfile|pipfile|makefile|\.env.*)$/i;
 const MAX_FILE_BYTES = 512 * 1024;
 const MAX_FILES = 2000;
+const MAX_TOTAL_BYTES = 20 * 1024 * 1024; // server body cap is 25MB incl. JSON overhead
 
 type Picked = { path: string; file: File };
 
@@ -51,23 +53,63 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
   const [result, setResult] = useState<UploadScanResult | null>(null);
   const folderRef = useRef<HTMLInputElement | null>(null);
   const filesRef = useRef<HTMLInputElement>(null);
+  const zipRef = useRef<HTMLInputElement>(null);
+  const [isUnzipping, setIsUnzipping] = useState(false);
 
   useEffect(() => {
     api.getScanEngines().then(setEngines);
   }, []);
 
+  const tooMany = (n: number) => {
+    if (n <= MAX_FILES) return false;
+    toast.error(`점검 가능한 파일이 ${n}개입니다. 최대 ${MAX_FILES}개까지 업로드할 수 있습니다.`);
+    return true;
+  };
+
+  const applyPicked = (ok: Picked[], ignored: number, defaultName?: string) => {
+    setPicked(ok);
+    setIgnoredCount(ignored);
+    setResult(null);
+    if (!projectName && defaultName) setProjectName(defaultName);
+  };
+
   const handlePick = (list: FileList | null) => {
     if (!list) return;
     const all = Array.from(list).map((file) => ({ path: relPathOf(file), file }));
     const ok = all.filter((p) => isScannable(p.path, p.file.size));
-    if (ok.length > MAX_FILES) {
-      toast.error(`점검 가능한 파일이 ${ok.length}개입니다. 최대 ${MAX_FILES}개까지 업로드할 수 있습니다.`);
-      return;
+    if (tooMany(ok.length)) return;
+    applyPicked(ok, all.length - ok.length, all[0]?.path.includes('/') ? all[0].path.split('/')[0] : undefined);
+  };
+
+  // ZIP is unpacked in the browser and fed through the same filters as a folder upload.
+  const handleZip = async (zip: File | undefined) => {
+    if (!zip) return;
+    setIsUnzipping(true);
+    try {
+      const { entries, skipped } = readZip(await zip.arrayBuffer());
+      const wanted = entries.filter((e) => isScannable(e.path, e.size)); // declared size, checked before inflating
+      if (tooMany(wanted.length)) return;
+      const total = wanted.reduce((n, e) => n + e.size, 0);
+      if (total > MAX_TOTAL_BYTES) {
+        toast.error(`압축 해제 후 소스 용량이 ${(total / 1048576).toFixed(1)}MB입니다. 최대 ${MAX_TOTAL_BYTES / 1048576}MB까지 점검할 수 있습니다.`);
+        return;
+      }
+      const unsupported = skipped.length;
+      const ok: Picked[] = [];
+      for (const e of wanted) {
+        try {
+          ok.push({ path: e.path, file: new File([(await e.read()) as BlobPart], e.path.split('/').pop()!) });
+        } catch {
+          skipped.push({ path: e.path, reason: '압축 해제 실패' });
+        }
+      }
+      applyPicked(ok, entries.length - ok.length + unsupported, zip.name.replace(/\.zip$/i, ''));
+      if (skipped.length) toast.warning(`ZIP 항목 ${skipped.length}개를 건너뛰었습니다 (${skipped[0].reason} 등).`);
+    } catch (err: any) {
+      toast.error(err?.message || 'ZIP 파일을 읽지 못했습니다.');
+    } finally {
+      setIsUnzipping(false);
     }
-    setPicked(ok);
-    setIgnoredCount(all.length - ok.length);
-    setResult(null);
-    if (!projectName && all[0]?.path.includes('/')) setProjectName(all[0].path.split('/')[0]);
   };
 
   const handleScan = async () => {
@@ -120,11 +162,15 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
           <div className="flex flex-wrap gap-2">
             <input ref={(el) => { folderRef.current = el; el?.setAttribute('webkitdirectory', ''); /* not in React typings */ }} type="file" multiple hidden onChange={(e) => { handlePick(e.target.files); e.target.value = ''; }} />
             <input ref={filesRef} type="file" multiple hidden onChange={(e) => { handlePick(e.target.files); e.target.value = ''; }} />
-            <Button variant="outline" onClick={() => folderRef.current?.click()} disabled={isScanning}>
+            <input ref={zipRef} type="file" accept=".zip,application/zip" hidden onChange={(e) => { handleZip(e.target.files?.[0]); e.target.value = ''; }} />
+            <Button variant="outline" onClick={() => folderRef.current?.click()} disabled={isScanning || isUnzipping}>
               <FolderUp className="w-4 h-4 mr-1.5" /> 폴더 선택
             </Button>
-            <Button variant="outline" onClick={() => filesRef.current?.click()} disabled={isScanning}>
+            <Button variant="outline" onClick={() => filesRef.current?.click()} disabled={isScanning || isUnzipping}>
               <FileUp className="w-4 h-4 mr-1.5" /> 파일 선택
+            </Button>
+            <Button variant="outline" onClick={() => zipRef.current?.click()} disabled={isScanning || isUnzipping}>
+              {isUnzipping ? <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> : <FileArchive className="w-4 h-4 mr-1.5" />} ZIP 선택
             </Button>
             {picked.length > 0 && (
               <Button variant="ghost" onClick={() => { setPicked([]); setIgnoredCount(0); setResult(null); }} disabled={isScanning}>
@@ -136,7 +182,7 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
           <div className="text-xs text-zinc-500" aria-live="polite">
             {picked.length > 0
               ? `점검 대상 ${picked.length}개 파일 (${(totalBytes / 1024).toFixed(0)}KB)` + (ignoredCount ? ` · 제외 ${ignoredCount}개 (node_modules·바이너리·512KB 초과 등)` : '')
-              : '선택된 파일이 없습니다. 소스코드 최상위 폴더를 선택하세요.'}
+              : '선택된 파일이 없습니다. 소스코드 최상위 폴더 또는 ZIP 파일을 선택하세요.'}
           </div>
 
           <fieldset className="space-y-2">

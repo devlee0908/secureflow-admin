@@ -8,7 +8,7 @@
     "server": "node server/index.js",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test": "node --test server/tests/security.test.js server/tests/uploadScan.test.js"
+    "test": "node --test server/tests/security.test.js server/tests/uploadScan.test.js server/tests/unzip.test.js"
   },
   "dependencies": {
     "@radix-ui/react-alert-dialog": "^1.1.2",
