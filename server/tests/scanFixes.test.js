@@ -221,16 +221,14 @@ it('OSV offline DB: volume wins over image, DB_DATE drives staleness, empty dirs
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-it('KISA checklist: 20 design + 49 implementation rows, 30 auto-detectable, verdicts upsert per project', async () => {
+it('KISA checklist: 49 implementation rows (no design-stage SR), 30 auto-detectable, verdicts upsert per project', async () => {
   const { KISA_CHECKLIST } = await import('../compliance/kisaWeaknesses.js');
-  const design = KISA_CHECKLIST.filter((i) => i.stage === '설계');
-  const impl = KISA_CHECKLIST.filter((i) => i.stage === '구현');
-  assert.equal(design.length, 20);
-  assert.equal(impl.length, 49);
-  assert.equal(impl.filter((i) => i.autoDetect).length, 30);
-  assert.equal(new Set(KISA_CHECKLIST.map((i) => i.code)).size, 69);
+  assert.equal(KISA_CHECKLIST.length, 49);
+  assert.equal(KISA_CHECKLIST.filter((i) => i.autoDetect).length, 30);
+  assert.equal(new Set(KISA_CHECKLIST.map((i) => i.code)).size, 49);
+  assert.ok(KISA_CHECKLIST.every((i) => i.code.startsWith('CR')));
   for (const i of KISA_CHECKLIST) assert.ok(i.description && i.criteria.Y && i.criteria.N && i.criteria['N/A'], i.code);
-  assert.deepEqual([design[0].code, design.at(-1).code, impl[0].code, impl.at(-1).code], ['SR1-1', 'SR4-1', 'CR1-1', 'CR7-2']);
+  assert.deepEqual([KISA_CHECKLIST[0].code, KISA_CHECKLIST.at(-1).code], ['CR1-1', 'CR7-2']);
 
   const { SqliteDatabaseAdapter: SqliteAdapter } = await import('../db/sqliteAdapter.js');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sf-kisa-'));

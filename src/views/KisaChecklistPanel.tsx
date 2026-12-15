@@ -39,7 +39,6 @@ const TONE = {
   bad: 'text-red-600 dark:text-red-400 font-semibold',
   ok: 'text-emerald-700 dark:text-emerald-400',
   manual: 'text-zinc-500',
-  design: 'text-zinc-500',
 };
 
 const Row: React.FC<{
@@ -128,7 +127,7 @@ export const KisaChecklistPanel: React.FC<{
       if (filter === 'none') return !data.verdicts[i.code]?.verdict;
       const tone = kisaAutoStatus(i, open).tone;
       if (filter === 'bad') return tone === 'bad';
-      if (filter === 'manual') return tone === 'manual' || tone === 'design';
+      if (filter === 'manual') return tone === 'manual';
       return true;
     });
   }, [data, filter, open]);
@@ -136,7 +135,6 @@ export const KisaChecklistPanel: React.FC<{
   if (error) return <p className="text-xs text-red-600">{error}</p>;
   if (!data) return <p className="text-xs text-zinc-500">KISA 체크리스트를 불러오는 중…</p>;
   const t = kisaTally(data);
-  let stage = '';
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -171,18 +169,9 @@ export const KisaChecklistPanel: React.FC<{
             </tr>
           </thead>
           <tbody>
-            {rows.map((i) => {
-              const head = i.stage !== stage;
-              stage = i.stage;
-              return (
-                <React.Fragment key={i.code}>
-                  {head && (
-                    <tr><td colSpan={5} className="px-2 pt-3 pb-1 text-xs font-semibold text-zinc-700 dark:text-zinc-300">{i.stage}단계</td></tr>
-                  )}
-                  <Row item={i} open={open} saved={data.verdicts[i.code]} onSave={(v, n) => save(i.code, v, n)} />
-                </React.Fragment>
-              );
-            })}
+            {rows.map((i) => (
+              <Row key={i.code} item={i} open={open} saved={data.verdicts[i.code]} onSave={(v, n) => save(i.code, v, n)} />
+            ))}
           </tbody>
         </table>
         {rows.length === 0 && <p className="text-xs text-zinc-500 py-2">해당하는 항목이 없습니다.</p>}

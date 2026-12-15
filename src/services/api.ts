@@ -115,13 +115,12 @@ export interface UploadScanResult {
 
 export interface KisaChecklistItem {
   code: string;
-  /** Implementation items only: the id findings carry in finding.kisa.id ("1-1"). */
-  id?: string;
-  stage: '설계' | '구현';
+  /** The id findings carry in finding.kisa.id ("1-1"). */
+  id: string;
   category: string;
   name: string;
-  /** Implementation items only: false = no bundled engine rule, so a person must check it. */
-  autoDetect?: boolean;
+  /** false = no bundled engine rule, so a person must check it. */
+  autoDetect: boolean;
   description: string;
   /** 진단기준 문구 per verdict. */
   criteria: { Y: string; N: string; 'N/A': string };

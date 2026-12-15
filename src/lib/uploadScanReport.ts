@@ -33,9 +33,8 @@ export const statusOf = (f: { id: string; status?: string }, statusById?: Status
  * What the scan itself says about a checklist item. Only "탐지" is a machine verdict (suggests N);
  * "이상 없음" and "자동 점검 불가" never imply Y: a person decides Y/N/N/A.
  */
-export type KisaAuto = { n: number; label: string; tone: 'bad' | 'ok' | 'manual' | 'design' };
+export type KisaAuto = { n: number; label: string; tone: 'bad' | 'ok' | 'manual' };
 export function kisaAutoStatus(item: KisaChecklistItem, open: { kisa?: { id: string } | null }[]): KisaAuto {
-  if (item.stage === '설계') return { n: 0, label: '설계 검토 항목', tone: 'design' };
   const n = open.filter((f) => f.kisa?.id === item.id).length;
   if (n) return { n, label: `탐지 ${n}건`, tone: 'bad' };
   return item.autoDetect ? { n, label: '자동 점검 이상 없음', tone: 'ok' } : { n, label: '자동 점검 불가', tone: 'manual' };
@@ -124,7 +123,7 @@ export function buildUploadScanReportHtml(result: UploadScanResult, author: stri
   .loc { font-family:monospace; color:#64748b; font-size:11px; margin:2px 0; }
   pre { background:#f8fafc; border:1px solid #e2e8f0; padding:4px 6px; margin:4px 0; white-space:pre-wrap; word-break:break-all; font-size:11px; }
   .desc { color:#475569; white-space:pre-line; } .fix { width:28%; color:#065f46; }
-  tr.aside td { color:#94a3b8; } tr.stage td { background:#f1f5f9; font-weight:700; }
+  tr.aside td { color:#94a3b8; }
   .crit { color:#64748b; font-size:10px; margin-top:2px; } .crit div { margin-top:1px; } .crit .sel { color:#0f172a; font-weight:700; }
   .ab { color:#b91c1c; font-weight:700; } .ao { color:#047857; } .am { color:#64748b; } .warn { color:#b91c1c; font-size:11px; } tr.aside pre { opacity:.6; }
   .print { position:fixed; top:16px; right:16px; } @media print { .print { display:none; } }
@@ -194,22 +193,19 @@ export function downloadUploadScanReport(result: UploadScanResult, author: strin
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-/** Full 69-row KISA checklist: auto result from this scan, verdict and note as currently saved for the project. */
+/** Full 49-row KISA checklist: auto result from this scan, verdict and note as currently saved for the project. */
 function checklistSection(checklist: KisaChecklist, open: UploadScanResult['findings'], e: (v: unknown) => string) {
   const t = kisaTally(checklist);
-  const tone = { bad: 'ab', ok: 'ao', manual: 'am', design: 'am' } as const;
-  let stage = '';
+  const tone = { bad: 'ab', ok: 'ao', manual: 'am' } as const;
   const rows = checklist.items.map((i) => {
     const auto = kisaAutoStatus(i, open);
     const v = checklist.verdicts[i.code];
-    const head = i.stage !== stage ? `<tr class="stage"><td colspan="6">${e(i.stage)}단계</td></tr>` : '';
-    stage = i.stage;
-    return `${head}<tr><td>${e(i.code)}</td><td>${e(i.category)}</td><td><b>${e(i.name)}</b><div class="crit">${e(i.description)}${(['Y', 'N', 'N/A'] as const)
+    return `<tr><td>${e(i.code)}</td><td>${e(i.category)}</td><td><b>${e(i.name)}</b><div class="crit">${e(i.description)}${(['Y', 'N', 'N/A'] as const)
       .map((k) => `<div${v?.verdict === k ? ' class="sel"' : ''}>[${k}] ${e(i.criteria[k])}</div>`).join('')}</div></td><td class="${tone[auto.tone]}">${e(auto.label)}</td>
 <td><b>${e(v?.verdict || '미판정')}</b>${kisaConflict(auto, v?.verdict) ? '<div class="warn">탐지 결과와 불일치</div>' : ''}</td>
 <td>${e(v?.note || '')}${v?.verdict ? `<div class="loc">${e(v.actor)} · ${e(v.updatedAt.slice(0, 10))}</div>` : ''}</td></tr>`;
   }).join('');
-  return `<h2>KISA 진단 체크리스트 (설계단계 20 · 구현단계 49)</h2>
+  return `<h2>KISA 진단 체크리스트 (구현단계 49개 항목)</h2>
 <p>판정 완료 ${checklist.items.length - t.none}/${checklist.items.length} · Y ${t.Y} · N ${t.N} · N/A ${t['N/A']} · 미판정 ${t.none}</p>
 <table><thead><tr><th>코드</th><th>분류</th><th>유형 · 진단기준</th><th>자동 점검(이 회차)</th><th>판정</th><th>근거</th></tr></thead><tbody>${rows}</tbody></table>
 <p style="color:#64748b;font-size:11px">자동 점검은 이 회차 결과(오탐·예외 승인 제외)이며, 판정과 근거는 담당자가 입력한 현재 값입니다. 「자동 점검 이상 없음」은 탐지 규칙이 있으나 결과가 없다는 뜻으로 양호(Y)를 뜻하지 않습니다. 기준: ${e(checklist.guide)}.</p>`;

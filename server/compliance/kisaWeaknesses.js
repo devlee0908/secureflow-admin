@@ -100,36 +100,15 @@ export const KISA_WEAKNESSES = ITEMS.flatMap(([category, items], ci) =>
   })),
 );
 
-/** 설계단계 보안요구항목 20개 (SR). Design reviews only: never auto-judged, always filled in by a person. */
-const DESIGN_ITEMS = [
-  ['입력데이터 검증 및 표현', [
-    'DBMS 조회 및 결과 검증', 'XML 조회 및 결과 검증', '디렉토리 서비스 조회 및 결과 검증',
-    '시스템 자원 접근 및 명령어 수행 입력값 검증', '웹 서비스 요청 및 결과 검증',
-    '웹 기반 중요 기능 수행 요청 유효성 검증', 'HTTP 프로토콜 유효성 검증', '허용된 범위내 메모리 접근',
-    '보안기능 입력값 검증', '업로드·다운로드 파일 검증',
-  ]],
-  ['보안기능', [
-    '인증 대상 및 방식', '인증 수행 제한', '비밀번호 관리', '중요자원 접근통제',
-    '암호키 관리', '암호연산', '중요정보 저장', '중요정보 전송',
-  ]],
-  ['에러처리', ['예외처리']],
-  ['세션통제', ['세션통제']],
-];
-
-export const KISA_DESIGN_ITEMS = DESIGN_ITEMS.flatMap(([category, names], ci) =>
-  names.map((name, i) => ({ code: `SR${ci + 1}-${i + 1}`, category, name })),
-);
-
 const withCriteria = (row) => {
   const [description, y, n, na] = KISA_CRITERIA[row.code];
   return { ...row, description, criteria: { Y: y, N: n, 'N/A': na } };
 };
 
-/** Every checklist row: 설계단계 SR 20 then 구현단계 CR 49, each with its 설명 and Y/N/N/A 진단기준. */
-export const KISA_CHECKLIST = [
-  ...KISA_DESIGN_ITEMS.map((d) => ({ ...d, stage: '설계' })),
-  ...KISA_WEAKNESSES.map((w) => ({ code: w.code, id: w.id, category: w.category, name: w.name, stage: '구현', autoDetect: w.autoDetect })),
-].map(withCriteria);
+/** Every checklist row: 구현단계 CR 49, each with its 설명 and Y/N/N/A 진단기준. */
+export const KISA_CHECKLIST = KISA_WEAKNESSES
+  .map((w) => ({ code: w.code, id: w.id, category: w.category, name: w.name, autoDetect: w.autoDetect }))
+  .map(withCriteria);
 export const KISA_VERDICTS = ['Y', 'N', 'N/A'];
 
 const BY_CWE = new Map();

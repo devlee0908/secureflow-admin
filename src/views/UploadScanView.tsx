@@ -692,7 +692,7 @@ const ResultPanel: React.FC<{
           </TabsContent>
 
           <TabsContent value="kisa">
-            <p className="text-xs text-zinc-500 mb-3">설계단계 20 · 구현단계 49 · 항목별 Y/N/N/A 판정</p>
+            <p className="text-xs text-zinc-500 mb-3">구현단계 49개 항목 · 항목별 Y/N/N/A 판정</p>
             <KisaChecklistPanel checklist={checklist} open={openFindings} />
           </TabsContent>
 
