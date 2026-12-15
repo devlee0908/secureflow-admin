@@ -11,6 +11,7 @@ import type { ActiveMenu } from '@/components/layout/Sidebar';
 import { readZip } from '@/lib/unzip';
 import { classifyPath, EXCLUDE_CATEGORIES, REVIEWABLE, TEST_POLICY, totalExcluded, type ExcludedCounts, type ScanScope } from '@/lib/scanScope';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { KisaChecklistPanel, useKisaChecklist } from './KisaChecklistPanel';
 import { UploadScanProgress, applyProgress, initialSteps, type ScanSteps, type StepState, type StepStatus } from './UploadScanProgress';
 import { FolderUp, FileUp, FileArchive, Loader2, ScanSearch, FileText, Download, ShieldAlert, X, RefreshCw, Eye, ChevronDown, Info } from 'lucide-react';
@@ -603,7 +604,14 @@ const UploadScanHistory: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: any)
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-white/[0.06]">
                 {rows.map((s) => (
-                  <tr key={s.runId} className={selected?.runId === s.runId ? 'bg-zinc-50 dark:bg-white/[0.03]' : ''}>
+                  <tr
+                    key={s.runId}
+                    tabIndex={0}
+                    aria-label={`${s.projectName} 점검 결과 열기`}
+                    onClick={() => withSnapshot(s.runId, setSelected)}
+                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); withSnapshot(s.runId, setSelected); } }}
+                    className={`cursor-pointer hover:bg-zinc-50 dark:hover:bg-white/[0.04] focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${selected?.runId === s.runId ? 'bg-sky-50 dark:bg-sky-500/10' : ''}`}
+                  >
                     <td className={td}>
                       <div>{new Date(s.createdAt).toLocaleString('ko-KR')}</div>
                       <div className="text-[11px] text-zinc-400 font-mono">{s.runId}</div>
@@ -627,7 +635,8 @@ const UploadScanHistory: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: any)
                       ) : <span className="text-zinc-400">최초 점검</span>}
                     </td>
                     <td className={`${td} text-right`}>
-                      <div className="inline-flex gap-1">
+                      {/* Row click opens the result; the report buttons must not also open it. */}
+                      <div className="inline-flex gap-1" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
                         <Button size="sm" variant="ghost" disabled={busyId === s.runId} aria-label="결과 보기"
                           onClick={() => withSnapshot(s.runId, setSelected)}>
                           {busyId === s.runId ? <Loader2 className="w-4 h-4 animate-spin" /> : <Eye className="w-4 h-4" />}
@@ -650,9 +659,26 @@ const UploadScanHistory: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: any)
         )}
       </div>
 
-      {selected && (
-        <ResultPanel result={selected.payload} author={selected.actor} diff={selected.summary.diff} onNavigate={onNavigate} />
-      )}
+      <Sheet open={!!selected} onOpenChange={(open) => !open && setSelected(null)}>
+        <SheetContent side="right" className="w-full sm:max-w-3xl lg:max-w-5xl overflow-y-auto">
+          {selected && (
+            <>
+              <SheetHeader className="mb-3 pr-8">
+                <SheetTitle>{selected.projectName}</SheetTitle>
+                <SheetDescription>
+                  {new Date(selected.createdAt).toLocaleString('ko-KR')} · {selected.actor} · <span className="font-mono">{selected.runId}</span>
+                </SheetDescription>
+              </SheetHeader>
+              <ResultPanel
+                result={selected.payload}
+                author={selected.actor}
+                diff={selected.summary.diff}
+                onNavigate={(menu, filter) => { setSelected(null); onNavigate(menu, filter); }}
+              />
+            </>
+          )}
+        </SheetContent>
+      </Sheet>
     </div>
   );
 };
