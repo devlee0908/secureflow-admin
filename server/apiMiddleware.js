@@ -8,8 +8,12 @@ import { vaultService } from './vault.js';
 import { securityGuard } from './securityGuard.js';
 import { sbomGenerator } from './sbomGenerator.js';
 import { authService } from './auth.js';
-import { stageUploadedFiles, summarizeUploadScan, MAX_UPLOAD_BODY_BYTES } from './scanners/uploadScan.js';
-import { getExternalEngineStatus } from './scanners/externalScanners.js';
+import {
+  stageUploadedFiles, summarizeUploadScan, reconcileUploadFindings, writeScanIgnore, isTestPath, sanitizeExcluded,
+  uploadProjectId, makeUploadVisibility, uploadScanTimeoutMs, acquireScanSlot, MAX_UPLOAD_BODY_BYTES,
+} from './scanners/uploadScan.js';
+import { getExternalEngineStatus, ENGINE_TIMEOUT_MS } from './scanners/externalScanners.js';
+import { KISA_CHECKLIST, KISA_VERDICTS, KISA_GUIDE } from './compliance/kisaWeaknesses.js';
 
 const GITHUB_WEBHOOK_SECRET = process.env.GITHUB_WEBHOOK_SECRET || 'secureflow-secret-key-2026';
 
@@ -236,19 +240,34 @@ export function apiMiddleware(req, res, next) {
           projectName: rawName = '',
           files,
           scanTypes = ['소스코드 정적 분석', '의존성 취약점 분석', '비밀정보 탐지', '설정 오류 분석'],
+          includeTests: rawIncludeTests = false,
+          excluded,
         } = parsedBody;
+        const includeTests = rawIncludeTests === true;
         const projectName = String(rawName).trim().slice(0, 80) || '업로드 소스코드';
-        const projectId = `PRJ-UPLOAD-${crypto.createHash('sha1').update(projectName).digest('hex').slice(0, 8).toUpperCase()}`;
         const actorName = rbac.user?.name || '보안운영자';
         const entityId = rbac.user?.entityId || 'ENT-01';
+        const projectId = uploadProjectId(entityId, projectName);
         const entityName = rbac.user?.entityName || '테크솔루션즈';
 
+        const slot = acquireScanSlot(rbac.user?.id || req.socket?.remoteAddress || 'anonymous');
+        if (slot.error) return sendJson(res, 429, { error: 'Too Many Scans', message: slot.error });
         let staged;
         try {
           staged = stageUploadedFiles(files);
+          writeScanIgnore(staged.dir, includeTests);
         } catch (err) {
+          staged?.cleanup();
+          slot.release();
           return sendJson(res, err.statusCode || 400, { error: 'Invalid Upload', message: err.message });
         }
+        // What was checked and what was left out, kept with the snapshot for the report's 진단 범위 section.
+        const scope = {
+          includeTests,
+          testFiles: files.filter((f) => isTestPath(String(f?.path || ''))).length,
+          excluded: sanitizeExcluded(excluded),
+          serverSkipped: staged.skipped.length,
+        };
 
         // Accept: application/x-ndjson streams one JSON line per stage, then {type:'result'}; otherwise plain JSON.
         const streaming = String(req.headers.accept || '').includes('application/x-ndjson');
@@ -296,9 +315,10 @@ export function apiMiddleware(req, res, next) {
             scanTypes,
             filesChanged: files.slice(0, 50).map((f) => String(f?.path || '')),
             realScan: true,
+            includeTests,
             localWorkspaceDir: staged.dir,
             allowClone: false,
-          }, undefined, (progress) => emit({ type: 'progress', ...progress }));
+          }, uploadScanTimeoutMs(ENGINE_TIMEOUT_MS), (progress) => emit({ type: 'progress', ...progress }));
 
           emit({ type: 'progress', stage: 'save', status: 'running' });
           const savedRun = dbService.saveRun({
@@ -309,7 +329,16 @@ export function apiMiddleware(req, res, next) {
             scanTypes,
             scanStatus: 'completed',
           });
-          for (const f of findings) dbService.saveFinding(f);
+          const [prevMeta] = dbService.listUploadSnapshots(projectId);
+          const prevFindings = prevMeta ? dbService.getUploadSnapshot(prevMeta.runId)?.payload?.findings || [] : null;
+          const reconciled = reconcileUploadFindings(dbService, {
+            findings,
+            previousFindings: prevFindings,
+            scanTypes,
+            engines: metrics?.engines,
+            runId: savedRun.id,
+            now: new Date().toISOString().replace('T', ' ').substring(0, 19),
+          });
 
           const audit = dbService.saveAuditLog({
             actorId: rbac.user?.id || 'sec-admin',
@@ -324,6 +353,8 @@ export function apiMiddleware(req, res, next) {
               filesUploaded: files.length,
               filesScanned: staged.written,
               findings: findings.length,
+              autoResolved: reconciled.resolved,
+              reopened: reconciled.reopened,
               engines: metrics?.engines || {},
             },
             resultStatus: '성공',
@@ -340,9 +371,9 @@ export function apiMiddleware(req, res, next) {
             metrics,
             filesWritten: staged.written,
             skipped: staged.skipped,
+            reconciled,
+            scope,
           };
-          const [prevMeta] = dbService.listUploadSnapshots(projectId);
-          const prevFindings = prevMeta ? dbService.getUploadSnapshot(prevMeta.runId)?.payload?.findings || [] : null;
           dbService.saveUploadSnapshot({
             runId: savedRun.id,
             projectId,
@@ -363,14 +394,51 @@ export function apiMiddleware(req, res, next) {
           return res.end();
         } finally {
           staged.cleanup();
+          slot.release();
         }
       }
 
       // Upload-scan history: list of immutable per-run snapshots
       if (pathname === '/api/scans/uploads' && req.method === 'GET') {
-        if (!enforceRbac(req, res, pathname, ['group_admin', 'entity_manager', 'developer'])) return;
+        const rbac = enforceRbac(req, res, pathname, ['group_admin', 'entity_manager', 'developer']);
+        if (!rbac) return;
+        if (!rbac.user) return sendJson(res, 401, { error: 'Unauthorized', message: '점검 이력을 보려면 로그인해야 합니다.' });
+        // Entity isolation: only the CISO sees every entity's uploads.
+        const visible = makeUploadVisibility(rbac.user, (id) => dbService.getProjectById(id)?.entityId);
         const projectId = url.searchParams.get('projectId') || undefined;
-        return sendJson(res, 200, { snapshots: dbService.listUploadSnapshots(projectId) });
+        return sendJson(res, 200, { snapshots: dbService.listUploadSnapshots(projectId).filter((s) => visible(s.projectId)) });
+      }
+
+      // KISA checklist: item list + this project's saved verdicts (GET), or set one verdict (PUT).
+      if (pathname === '/api/kisa/checklist' && (req.method === 'GET' || req.method === 'PUT')) {
+        const rbac = enforceRbac(req, res, pathname, ['group_admin', 'entity_manager', 'developer']);
+        if (!rbac) return;
+        if (!rbac.user) return sendJson(res, 401, { error: 'Unauthorized', message: '체크리스트를 보려면 로그인해야 합니다.' });
+        const projectId = req.method === 'GET' ? url.searchParams.get('projectId') : parsedBody?.projectId;
+        const visible = makeUploadVisibility(rbac.user, (id) => dbService.getProjectById(id)?.entityId);
+        if (!projectId || !dbService.getProjectById(projectId) || !visible(projectId)) {
+          return sendJson(res, 404, { error: 'Not Found', message: '프로젝트를 찾을 수 없습니다.' });
+        }
+        if (req.method === 'GET') {
+          return sendJson(res, 200, { guide: KISA_GUIDE, items: KISA_CHECKLIST, verdicts: dbService.getKisaVerdicts(projectId) });
+        }
+        const { code, verdict = '', note = '' } = parsedBody || {};
+        if (!KISA_CHECKLIST.some((i) => i.code === code)) return sendJson(res, 400, { error: 'Bad Request', message: '알 수 없는 항목 코드입니다.' });
+        if (verdict !== '' && !KISA_VERDICTS.includes(verdict)) return sendJson(res, 400, { error: 'Bad Request', message: '판정은 Y, N, N/A 중 하나여야 합니다.' });
+        if (typeof note !== 'string' || note.length > 500) return sendJson(res, 400, { error: 'Bad Request', message: '근거는 500자 이내로 입력해 주세요.' });
+        const saved = dbService.saveKisaVerdict({ projectId, code, verdict, note: note.trim(), actor: rbac.user.name || rbac.user.id });
+        const audit = dbService.saveAuditLog({
+          actorId: rbac.user.id,
+          actorName: rbac.user.name,
+          actorRole: rbac.user.roleLabel,
+          actionType: 'KISA_CHECKLIST_VERDICT',
+          category: 'SECURITY_GATE',
+          targetResource: `${projectId} ${code}`,
+          details: { projectId, code, verdict, note: saved.note },
+          resultStatus: '성공',
+        });
+        sseService.broadcast('audit_logged', { log: audit });
+        return sendJson(res, 200, { code, ...saved });
       }
 
       // Upload-scan history: one run's full snapshot (findings as they were at scan time)
@@ -378,8 +446,11 @@ export function apiMiddleware(req, res, next) {
         const rbac = enforceRbac(req, res, pathname, ['group_admin', 'entity_manager', 'developer']);
         if (!rbac) return;
         const runId = decodeURIComponent(pathname.slice('/api/scans/uploads/'.length));
+        if (!rbac.user) return sendJson(res, 401, { error: 'Unauthorized', message: '점검 이력을 보려면 로그인해야 합니다.' });
         const snap = dbService.getUploadSnapshot(runId);
-        if (!snap) return sendJson(res, 404, { error: 'Not Found', message: '점검 이력을 찾을 수 없습니다.' });
+        const visible = makeUploadVisibility(rbac.user, (id) => dbService.getProjectById(id)?.entityId);
+        // Another entity's run answers 404, not 403, so its existence is not revealed.
+        if (!snap || !visible(snap.projectId)) return sendJson(res, 404, { error: 'Not Found', message: '점검 이력을 찾을 수 없습니다.' });
         const audit = dbService.saveAuditLog({
           actorId: rbac.user?.id || 'sec-admin',
           actorName: rbac.user?.name || '보안운영자',

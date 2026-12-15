@@ -241,6 +241,16 @@ export class SqliteDatabaseAdapter {
         payload_json TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS kisa_checklist (
+        project_id TEXT NOT NULL,
+        code TEXT NOT NULL,
+        verdict TEXT NOT NULL,
+        note TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (project_id, code)
+      );
+
       CREATE INDEX IF NOT EXISTS idx_upload_snapshots_project ON upload_scan_snapshots(project_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_pipeline_runs_project ON pipeline_runs(project_id, started_at DESC);
       CREATE INDEX IF NOT EXISTS idx_findings_project_status ON findings(project_id, status);
@@ -824,6 +834,21 @@ export class SqliteDatabaseAdapter {
       summary: JSON.parse(r.summary_json),
       payload: JSON.parse(r.payload_json),
     };
+  }
+
+  // KISA checklist verdicts are per project, so they carry over to the next scan of the same project.
+  getKisaVerdicts(projectId) {
+    const rows = this.db.prepare('SELECT code, verdict, note, actor, updated_at FROM kisa_checklist WHERE project_id = ?').all(projectId);
+    return Object.fromEntries(rows.map((r) => [r.code, { verdict: r.verdict, note: r.note, actor: r.actor, updatedAt: r.updated_at }]));
+  }
+
+  saveKisaVerdict({ projectId, code, verdict, note, actor }) {
+    const updatedAt = new Date().toISOString();
+    this.db.prepare(`
+      INSERT INTO kisa_checklist (project_id, code, verdict, note, actor, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(project_id, code) DO UPDATE SET verdict = excluded.verdict, note = excluded.note, actor = excluded.actor, updated_at = excluded.updated_at
+    `).run(projectId, code, verdict, note, actor, updatedAt);
+    return { verdict, note, actor, updatedAt };
   }
 
   saveRun(run) {

@@ -8,6 +8,8 @@
  *   - CWE-502 for 역직렬화: the guide's reference list cites CWE-918 (SSRF) here, which does not match
  *     the item; CWE-502 is the deserialization weakness.
  */
+import { KISA_CRITERIA } from './kisaCriteria.js';
+
 export const KISA_GUIDE = '소프트웨어 보안약점 진단가이드(2021)';
 
 const ITEMS = [
@@ -76,15 +78,59 @@ const ITEMS = [
   ]],
 ];
 
+/**
+ * Items no bundled engine has a rule for (no Semgrep rule in /opt/semgrep-rules, built-in rule,
+ * Gitleaks or Trivy check emits their CWE). Measured 2026-12 by grepping rule CWE tags.
+ * ponytail: static list; re-measure when the Semgrep rule set changes.
+ */
+const NO_AUTO_RULE = new Set([
+  '1-6', '1-15', '2-2', '2-12', '2-13', '2-14', '2-15', '2-16', '3-1', '3-2',
+  '4-2', '4-3', '5-2', '5-3', '5-4', '6-1', '6-3', '6-4', '7-1',
+]);
+
 export const KISA_WEAKNESSES = ITEMS.flatMap(([category, items], ci) =>
   items.map(([name, cwes, extra = []], i) => ({
     id: `${ci + 1}-${i + 1}`,
+    code: `CR${ci + 1}-${i + 1}`,
     category,
     name,
     cwes,
     extraCwes: extra,
+    autoDetect: !NO_AUTO_RULE.has(`${ci + 1}-${i + 1}`),
   })),
 );
+
+/** 설계단계 보안요구항목 20개 (SR). Design reviews only: never auto-judged, always filled in by a person. */
+const DESIGN_ITEMS = [
+  ['입력데이터 검증 및 표현', [
+    'DBMS 조회 및 결과 검증', 'XML 조회 및 결과 검증', '디렉토리 서비스 조회 및 결과 검증',
+    '시스템 자원 접근 및 명령어 수행 입력값 검증', '웹 서비스 요청 및 결과 검증',
+    '웹 기반 중요 기능 수행 요청 유효성 검증', 'HTTP 프로토콜 유효성 검증', '허용된 범위내 메모리 접근',
+    '보안기능 입력값 검증', '업로드·다운로드 파일 검증',
+  ]],
+  ['보안기능', [
+    '인증 대상 및 방식', '인증 수행 제한', '비밀번호 관리', '중요자원 접근통제',
+    '암호키 관리', '암호연산', '중요정보 저장', '중요정보 전송',
+  ]],
+  ['에러처리', ['예외처리']],
+  ['세션통제', ['세션통제']],
+];
+
+export const KISA_DESIGN_ITEMS = DESIGN_ITEMS.flatMap(([category, names], ci) =>
+  names.map((name, i) => ({ code: `SR${ci + 1}-${i + 1}`, category, name })),
+);
+
+const withCriteria = (row) => {
+  const [description, y, n, na] = KISA_CRITERIA[row.code];
+  return { ...row, description, criteria: { Y: y, N: n, 'N/A': na } };
+};
+
+/** Every checklist row: 설계단계 SR 20 then 구현단계 CR 49, each with its 설명 and Y/N/N/A 진단기준. */
+export const KISA_CHECKLIST = [
+  ...KISA_DESIGN_ITEMS.map((d) => ({ ...d, stage: '설계' })),
+  ...KISA_WEAKNESSES.map((w) => ({ code: w.code, id: w.id, category: w.category, name: w.name, stage: '구현', autoDetect: w.autoDetect })),
+].map(withCriteria);
+export const KISA_VERDICTS = ['Y', 'N', 'N/A'];
 
 const BY_CWE = new Map();
 for (const w of KISA_WEAKNESSES) {

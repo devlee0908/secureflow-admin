@@ -47,7 +47,7 @@ import {
   ALL_SAMPLE_REVIEWS,
 } from '../mock/mockData';
 import { toast } from 'sonner';
-import { api } from '../services/api';
+import { api, SESSION_EXPIRED_EVENT } from '../services/api';
 
 interface DevSecOpsContextType {
   // Theme & Appearance
@@ -561,6 +561,7 @@ export const DevSecOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       localStorage.setItem('secureflow_user_role', resolvedRole);
       localStorage.setItem('secureflow_auth', 'true');
     } catch {}
+    api.clearSessionToken(); // drop any expired token before the new one arrives
     setIsAuthenticated(true);
     const targetUser = DEMO_USERS[resolvedRole];
     if (targetUser?.role === 'entity_manager' && targetUser.entityId) {
@@ -580,6 +581,26 @@ export const DevSecOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       description: '보안 세션 및 JWT 토큰이 안전하게 파기되었습니다.',
     });
   };
+
+  // The stored UI login ('secureflow_auth') has no expiry, but the JWT expires after 8 hours.
+  // Check the token once on load and end the session on any 401, instead of failing request by request.
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    const onExpired = () => {
+      setIsAuthenticated(false);
+      localStorage.removeItem('secureflow_auth');
+      api.clearSessionToken();
+      toast.warning('보안 세션이 만료되었습니다', {
+        id: 'session-expired',
+        description: '로그인 후 8시간이 지나 세션이 종료되었습니다. 다시 로그인해 주세요.',
+      });
+    };
+    window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    if (localStorage.getItem('secureflow_jwt_token')) {
+      api.verifySession().then((r) => { if (r && !r.authenticated) onExpired(); });
+    }
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
+  }, [isAuthenticated]);
 
   // Sync role to user object
   const currentUser = useMemo(() => {

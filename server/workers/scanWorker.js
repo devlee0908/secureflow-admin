@@ -51,6 +51,7 @@ function performDeepSecurityScan(eventData, onProgress = () => {}) {
     localWorkspaceDir,
     allowClone = false,
     githubToken = '',
+    includeTests = true,
   } = eventData;
 
   const nowTime = () => new Date().toLocaleTimeString();
@@ -74,6 +75,7 @@ function performDeepSecurityScan(eventData, onProgress = () => {}) {
         scanRunId: scanId || `SCN-${Date.now()}`,
         commitId: commitId.substring(0, 7),
         scanTypes,
+        includeTests,
         onProgress,
       });
 
@@ -176,6 +178,7 @@ function performDeepSecurityScan(eventData, onProgress = () => {}) {
           packagesChecked: realRes.packagesChecked,
           rulesEvaluatedCount: 12,
           engines: realRes.engines,
+          osvDb: realRes.osvDb,
         },
       };
     } finally {

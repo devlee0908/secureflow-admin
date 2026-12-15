@@ -23,3 +23,7 @@ server/data/*.db-wal
 
 # Scratch test files
 scratch*
+
+# Offline OSV DB drop-in (large, refreshed per site)
+osv-db/*
+!osv-db/README.md

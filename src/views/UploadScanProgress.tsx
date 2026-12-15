@@ -11,9 +11,10 @@ export const SCAN_STEPS: { id: string; label: string; desc: string }[] = [
   { id: 'upload', label: '서버 전송', desc: '소스 파일을 점검 서버로 전송' },
   { id: 'stage', label: '수신·격리', desc: '경로 검증 후 임시 격리 폴더에 저장' },
   { id: 'builtin', label: '내장 규칙 엔진', desc: 'SAST·Secret·SCA·IaC 패턴 매칭' },
-  { id: 'semgrep', label: 'Semgrep CE', desc: 'AST·Taint 데이터 흐름 분석 (최초 실행 시 규칙 다운로드)' },
+  { id: 'semgrep', label: 'Semgrep CE', desc: 'AST·Taint 데이터 흐름 분석' },
   { id: 'osv', label: 'OSV-Scanner', desc: 'CVE/GHSA DB 의존성 대조' },
   { id: 'gitleaks', label: 'Gitleaks', desc: '비밀키·토큰 탐지' },
+  { id: 'trivy', label: 'Trivy', desc: 'Dockerfile·K8s·Terraform 설정 오류 점검' },
   { id: 'save', label: 'KISA 매핑·저장', desc: '49개 보안약점 매핑, 이력 스냅샷 저장' },
 ];
 
@@ -102,7 +103,7 @@ export const UploadScanProgress: React.FC<{ steps: ScanSteps; startedAt: number;
                 <div className="min-w-0">
                   <div className={`text-sm font-medium ${st.status === 'pending' ? 'text-zinc-400' : 'text-zinc-900 dark:text-zinc-100'}`}>{s.label}</div>
                   <div className="text-[11px] text-zinc-500 truncate">
-                    {st.status === 'skipped' ? `건너뜀 · ${SKIP_TEXT[st.detail || ''] || st.detail || ''}` : st.status === 'error' ? st.detail : s.desc}
+                    {st.status === 'skipped' ? `건너뜀 · ${SKIP_TEXT[st.detail || ''] || st.detail || ''}` : st.status === 'error' ? (st.detail === 'timeout' ? '시간 초과로 중단 · 다른 엔진 결과는 정상 반영' : st.detail) : s.desc}
                   </div>
                 </div>
                 <div className="text-right shrink-0 text-[11px] font-mono text-zinc-500">

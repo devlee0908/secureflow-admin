@@ -1,3 +1,4 @@
+import type { ScanScope, ExcludedCounts } from '@/lib/scanScope';
 import type { Finding } from '@/types';
 /**
  * SecureFlow Real Backend API Client
@@ -88,6 +89,9 @@ export interface BackendHealth {
   time?: string;
 }
 
+/** Offline OSV vulnerability DB (server/scanners/externalScanners.js getOsvDbInfo). */
+export interface OsvDbInfo { source: 'volume' | 'image'; date: string; ageDays: number; stale: boolean; ecosystems: string[] }
+
 export interface UploadScanResult {
   success: boolean;
   projectId: string;
@@ -100,10 +104,31 @@ export interface UploadScanResult {
     codeFilesScanned?: number;
     packagesChecked?: number;
     engines?: Record<string, string>;
+    /** Offline OSV DB used for this scan; absent = online lookup (osv.dev). */
+    osvDb?: OsvDbInfo | null;
   };
   filesWritten: number;
   skipped: { path: string; reason: string }[];
+  reconciled?: { resolved: number; reopened: number };
+  scope?: ScanScope;
 }
+
+export interface KisaChecklistItem {
+  code: string;
+  /** Implementation items only: the id findings carry in finding.kisa.id ("1-1"). */
+  id?: string;
+  stage: '설계' | '구현';
+  category: string;
+  name: string;
+  /** Implementation items only: false = no bundled engine rule, so a person must check it. */
+  autoDetect?: boolean;
+  description: string;
+  /** 진단기준 문구 per verdict. */
+  criteria: { Y: string; N: string; 'N/A': string };
+}
+export type KisaVerdict = 'Y' | 'N' | 'N/A' | '';
+export interface KisaVerdictEntry { verdict: KisaVerdict; note: string; actor: string; updatedAt: string }
+export interface KisaChecklist { guide: string; items: KisaChecklistItem[]; verdicts: Record<string, KisaVerdictEntry> }
 
 export interface ScanProgress {
   stage: string;
@@ -140,8 +165,12 @@ function getAuthHeaders(extra: Record<string, string> = {}): Record<string, stri
   return headers;
 }
 
+/** Fired on any 401 so the app can end the stale UI session in one place. */
+export const SESSION_EXPIRED_EVENT = 'secureflow:session-expired';
+
 async function throwIfNotOk(res: Response, fallbackMsg: string): Promise<void> {
   if (res.ok) return;
+  if (res.status === 401) window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
   let errPayload: any = null;
   try {
     errPayload = await res.json();
@@ -306,7 +335,7 @@ export const api = {
     }
   },
 
-  async getScanEngines(): Promise<{ semgrep: boolean; osvScanner: boolean; gitleaks?: boolean } | null> {
+  async getScanEngines(): Promise<{ semgrep: boolean; osvScanner: boolean; gitleaks?: boolean; trivy?: boolean; osvDb?: OsvDbInfo | null } | null> {
     try {
       const res = await fetch('/api/scans/engines');
       return res.ok ? await res.json() : null;
@@ -319,6 +348,8 @@ export const api = {
     projectName: string;
     scanTypes: string[];
     files: { path: string; content: string }[];
+    includeTests?: boolean;
+    excluded?: ExcludedCounts;
   }, onProgress?: (p: ScanProgress) => void): Promise<UploadScanResult> {
     const res = await fetch('/api/scans/upload', {
       method: 'POST',
@@ -352,6 +383,22 @@ export const api = {
     const res = await fetch('/api/scans/uploads', { headers: getAuthHeaders() });
     await throwIfNotOk(res, '점검 이력을 불러오지 못했습니다');
     return (await res.json()).snapshots;
+  },
+
+  async getKisaChecklist(projectId: string): Promise<KisaChecklist> {
+    const res = await fetch(`/api/kisa/checklist?projectId=${encodeURIComponent(projectId)}`, { headers: getAuthHeaders() });
+    await throwIfNotOk(res, 'KISA 체크리스트를 불러오지 못했습니다');
+    return res.json();
+  },
+
+  async saveKisaVerdict(projectId: string, code: string, verdict: KisaVerdict, note: string): Promise<KisaVerdictEntry> {
+    const res = await fetch('/api/kisa/checklist', {
+      method: 'PUT',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ projectId, code, verdict, note }),
+    });
+    await throwIfNotOk(res, '판정을 저장하지 못했습니다');
+    return res.json();
   },
 
   async getUploadScan(runId: string): Promise<UploadScanSnapshotMeta & { payload: UploadScanResult }> {

@@ -32,6 +32,7 @@ export class PostgresDatabaseAdapter {
       dlq: new Map(),
       configs: new Map(),
       uploadSnapshots: new Map(),
+      kisaVerdicts: new Map(),
     };
 
     this.init();
@@ -367,6 +368,18 @@ export class PostgresDatabaseAdapter {
   getUploadSnapshot(runId) {
     const s = this.mockStore.uploadSnapshots.get(runId);
     return s ? structuredClone(s) : null;
+  }
+
+  getKisaVerdicts(projectId) {
+    return structuredClone(this.mockStore.kisaVerdicts.get(projectId) || {});
+  }
+
+  saveKisaVerdict({ projectId, code, verdict, note, actor }) {
+    const v = { verdict, note, actor, updatedAt: new Date().toISOString() };
+    const m = this.mockStore.kisaVerdicts.get(projectId) || {};
+    m[code] = v;
+    this.mockStore.kisaVerdicts.set(projectId, m);
+    return v;
   }
 
   saveRun(run) {

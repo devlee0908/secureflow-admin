@@ -162,7 +162,7 @@ it('scanDirectory reports progress for the built-in engine and every external en
     scanDirectory({ targetDir: staged.dir, scanTypes: ['소스코드 정적 분석'], onProgress: (e) => events.push(e) });
     assert.deepEqual(events.slice(0, 2).map((e) => [e.stage, e.status]), [['builtin', 'running'], ['builtin', 'done']]);
     const last = Object.fromEntries(events.map((e) => [e.stage, e.status]));
-    assert.deepEqual(Object.keys(last).sort(), ['builtin', 'gitleaks', 'osv', 'semgrep']);
+    assert.deepEqual(Object.keys(last).sort(), ['builtin', 'gitleaks', 'osv', 'semgrep', 'trivy']);
     assert.equal(last.osv, 'skipped'); // SCA not selected
     assert.equal(last.gitleaks, 'skipped'); // secret scan not selected
   } finally {

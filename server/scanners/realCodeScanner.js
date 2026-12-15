@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import { runExternalEngines } from './externalScanners.js';
 import { withKisa } from '../compliance/kisaWeaknesses.js';
+import { isTestPath, fileByteLimit } from './uploadScan.js';
 
 const IGNORED_DIRS = new Set([
   'node_modules',
@@ -14,14 +15,15 @@ const IGNORED_DIRS = new Set([
   '.next',
   'coverage',
   '.cache',
-  'data',
 ]);
 
-const CODE_EXTS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.go', '.java']);
+// JSP/ASP views are included: Semgrep CE does not parse them, so the built-in rules are their only SAST coverage.
+const CODE_EXTS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.go', '.java', '.jsp', '.jspx', '.jspf', '.asp', '.aspx']);
 const IAC_EXTS = new Set(['.tf', '.tfvars', '.yaml', '.yml']);
 
-const MAX_FILES = 400;
-const MAX_FILE_BYTES = 256 * 1024; // 256KB per file
+// Per-file ceilings come from the upload rules (fileByteLimit: lockfiles 10MB, others 2MB),
+// so every uploaded file is read. There is no file-count cap.
+const MASK = '***[MASKED]';
 
 /**
  * Calculate Shannon entropy to detect high-entropy secrets/tokens.
@@ -76,6 +78,14 @@ const SAST_RULES = [
     remediation: 'DOMPurify 등으로 입력값을 정제하거나 안전한 JSX 텍스트 바인딩을 사용하십시오.',
   },
   {
+    id: 'CWE-79-VIEW',
+    title: 'JSP/ASP 요청 파라미터 직접 출력 — 반사형 XSS (CWE-79)',
+    severity: '높음',
+    pattern: /<%=\s*(?:request\.getParameter\s*\(|Request(?:\.QueryString|\.Form)?\s*[([])/,
+    description: '요청 파라미터가 이스케이프 없이 화면에 그대로 출력됩니다.',
+    remediation: 'JSTL <c:out value="${param.x}"/> 또는 fn:escapeXml(), ASP.NET은 Server.HtmlEncode()로 출력값을 인코딩하십시오.',
+  },
+  {
     id: 'CWE-327',
     title: '취약한 해시 알고리즘(MD5/SHA1) 또는 JWT 알고리즘 미고정 (CWE-327)',
     severity: '중간',
@@ -116,8 +126,30 @@ const VULN_PACKAGES = [
   { name: 'axios', badPrefix: ['^0.', '0.', '^1.5.'], cve: 'CVE-2023-45857', severity: '중간', fix: '>= 1.6.0' },
 ];
 
-function walkFiles(rootDir, collected = []) {
-  if (collected.length >= MAX_FILES) return collected;
+/** Replace every match of a secret pattern so no part of the secret value survives in the snippet. */
+export function maskSecret(line, pattern) {
+  const masked = line.replace(new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`), MASK);
+  return masked.slice(0, 140);
+}
+
+export const SECRET_LINE_HIDDEN = '*** 비밀정보가 포함된 줄이라 코드 표시를 생략함 ***';
+
+/**
+ * A secret must not leak through another engine's finding on the same line (e.g. Trivy flagging
+ * `ENV TOKEN=…`, or SAST flagging a line that also carries a key). Lines with a secret finding lose
+ * their snippet entirely; every other snippet still gets the known secret patterns masked.
+ */
+export function maskSnippetsOnSecretLines(findings) {
+  const secretLines = new Set(findings.filter((f) => f.scanType === '비밀정보 탐지').map((f) => `${f.filePath}:${f.lineNumber}`));
+  return findings.map((f) => {
+    if (f.scanType === '비밀정보 탐지' || !f.codeSnippet) return f;
+    if (secretLines.has(`${f.filePath}:${f.lineNumber}`)) return { ...f, codeSnippet: SECRET_LINE_HIDDEN };
+    const masked = SECRET_RULES.reduce((s, r) => s.replace(new RegExp(r.pattern.source, 'g'), MASK), f.codeSnippet);
+    return masked === f.codeSnippet ? f : { ...f, codeSnippet: masked };
+  });
+}
+
+function walkFiles(rootDir, ignored, collected = []) {
   let entries;
   try {
     entries = fs.readdirSync(rootDir, { withFileTypes: true });
@@ -126,11 +158,10 @@ function walkFiles(rootDir, collected = []) {
   }
 
   for (const entry of entries) {
-    if (collected.length >= MAX_FILES) break;
-    if (IGNORED_DIRS.has(entry.name)) continue;
+    if (ignored.has(entry.name)) continue;
     const fullPath = path.join(rootDir, entry.name);
     if (entry.isDirectory()) {
-      walkFiles(fullPath, collected);
+      walkFiles(fullPath, ignored, collected);
     } else if (entry.isFile()) {
       collected.push(fullPath);
     }
@@ -204,11 +235,16 @@ export function scanDirectory({
   commitId = 'HEAD',
   scanTypes = ['소스코드 정적 분석', '의존성 취약점 분석', '비밀정보 탐지', '설정 오류 분석'],
   externalEngines = true,
+  includeTests = true,
   onProgress = () => {},
 }) {
   const t0 = performance.now();
   onProgress({ stage: 'builtin', status: 'running' });
-  const files = walkFiles(targetDir);
+  // Fixture exclusions below only make sense when scanning the SecureFlow repo itself.
+  const isSelfScan = fs.existsSync(path.join(targetDir, 'server', 'scanners', 'realCodeScanner.js'));
+  // data/ holds this app's own SQLite DB; in any other tree it is ordinary source.
+  const files = walkFiles(targetDir, isSelfScan ? new Set([...IGNORED_DIRS, 'data']) : IGNORED_DIRS);
+  const skippedLarge = [];
   const findings = [];
   const counts = { sast: 0, sca: 0, secret: 0, iac: 0 };
   const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 19);
@@ -219,8 +255,6 @@ export function scanDirectory({
   const enableSca = scanTypes.includes('의존성 취약점 분석');
   const enableSecret = scanTypes.includes('비밀정보 탐지');
   const enableIac = scanTypes.includes('설정 오류 분석');
-  // Fixture exclusions below only make sense when scanning the SecureFlow repo itself.
-  const isSelfScan = fs.existsSync(path.join(targetDir, 'server', 'scanners', 'realCodeScanner.js'));
 
   for (const fullPath of files) {
     const relPath = path.relative(targetDir, fullPath).replace(/\\/g, '/');
@@ -230,7 +264,10 @@ export function scanDirectory({
     let stat;
     try {
       stat = fs.statSync(fullPath);
-      if (stat.size > MAX_FILE_BYTES) continue;
+      if (stat.size > fileByteLimit(relPath)) {
+        skippedLarge.push(relPath);
+        continue;
+      }
     } catch {
       continue;
     }
@@ -276,7 +313,7 @@ export function scanDirectory({
               scanRunId,
               commitId,
               scanType: '의존성 취약점 분석',
-              tool: 'Trivy SCA',
+              tool: '내장 규칙 (SCA)',
               title: `${rule.cve}: ${depName} 취약 버전 (${ver})`,
               description: `${relPath}에 선언된 ${depName}@${ver} 패키지에서 알려진 보안 취약점(${rule.cve})이 탐지되었습니다.`,
               severity: rule.severity,
@@ -313,8 +350,8 @@ export function scanDirectory({
           scanRunId,
           commitId,
           scanType: '설정 오류 분석',
-          tool: 'Checkov IaC',
-          title: 'CKV_DOCKER_3: Dockerfile 비루트(Non-Root) USER 미지정',
+          tool: '내장 규칙 (IaC)',
+          title: 'Dockerfile 비루트(Non-Root) USER 미지정',
           description: `${relPath}에 비루트 실행 사용자(USER) 지시문이 없어 컨테이너가 root 권한으로 실행될 수 있습니다.`,
           severity: '중간',
           filePath: relPath,
@@ -341,8 +378,8 @@ export function scanDirectory({
             scanRunId,
             commitId,
             scanType: '설정 오류 분석',
-            tool: 'Checkov IaC',
-            title: 'CKV_AWS_20: S3 버킷 Public Read ACL 설정 탐지',
+            tool: '내장 규칙 (IaC)',
+            title: 'S3 버킷 Public Read ACL 설정 탐지',
             description: `${relPath}:${idx + 1}에서 S3 버킷이 public-read로 노출되어 있습니다.`,
             severity: '높음',
             filePath: relPath,
@@ -385,13 +422,13 @@ export function scanDirectory({
                 scanRunId,
                 commitId,
                 scanType: '비밀정보 탐지',
-                tool: 'Gitleaks',
+                tool: '내장 규칙 (Secret)',
                 title: rule.title,
                 description: `${relPath}:${i + 1}에서 실제 비밀키/토큰 패턴이 탐지되었습니다.`,
                 severity: rule.severity,
                 filePath: relPath,
                 lineNumber: `Line ${i + 1}`,
-                codeSnippet: `${trimmed.slice(0, 32)}***[MASKED]`,
+                codeSnippet: maskSecret(trimmed, rule.pattern),
                 remediationGuide: rule.remediation,
                 assignee: '보안담당자',
                 status: '신규',
@@ -404,7 +441,8 @@ export function scanDirectory({
           }
         }
 
-        if (enableSast && CODE_EXTS.has(ext)) {
+        // Test code: secrets above are always checked, SAST only when the user opted in.
+        if (enableSast && CODE_EXTS.has(ext) && (includeTests || !isTestPath(relPath))) {
           for (const rule of SAST_RULES) {
             if (rule.pattern.test(line)) {
               counts.sast += 1;
@@ -417,7 +455,7 @@ export function scanDirectory({
                 scanRunId,
                 commitId,
                 scanType: '소스코드 정적 분석',
-                tool: 'SonarQube SAST',
+                tool: '내장 규칙 (SAST)',
                 title: rule.title,
                 description: `${relPath}:${i + 1} — ${rule.description}`,
                 severity: rule.severity,
@@ -439,9 +477,15 @@ export function scanDirectory({
     }
   }
 
-  onProgress({ stage: 'builtin', status: 'done', count: findings.length, detail: `${files.length}개 파일` });
+  onProgress({
+    stage: 'builtin',
+    status: 'done',
+    count: findings.length,
+    detail: `${files.length - skippedLarge.length}개 파일${skippedLarge.length ? ` · 크기 초과 ${skippedLarge.length}개 제외` : ''}`,
+  });
 
   let engines = {};
+  let osvDb = null;
   let allFindings = findings;
   if (externalEngines) {
     const ext = runExternalEngines(targetDir, {
@@ -449,25 +493,31 @@ export function scanDirectory({
       assignee: '보안담당자', status: '신규', createdAt: nowStr,
       dueDate: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
       rescanResult: '미실행',
-    }, { sast: enableSast, sca: enableSca, secret: enableSecret }, onProgress);
+    }, { sast: enableSast, sca: enableSca, secret: enableSecret, iac: enableIac }, onProgress);
     engines = ext.engines;
+    osvDb = ext.osvDb;
     // OSV-Scanner checks the full CVE DB, so it supersedes the built-in 4-package list.
     if (engines.osvScanner === 'ok') allFindings = allFindings.filter((f) => f.scanType !== '의존성 취약점 분석');
     // Gitleaks' 150+ detectors include the 3 built-in secret patterns.
     if (engines.gitleaks === 'ok') allFindings = allFindings.filter((f) => f.scanType !== '비밀정보 탐지');
+    // Trivy's misconfiguration checks cover the built-in Dockerfile/Terraform patterns.
+    if (engines.trivy === 'ok') allFindings = allFindings.filter((f) => f.scanType !== '설정 오류 분석');
     allFindings = [...allFindings, ...ext.findings];
     counts.sast = allFindings.filter((f) => f.scanType === '소스코드 정적 분석').length;
     counts.sca = allFindings.filter((f) => f.scanType === '의존성 취약점 분석').length;
     counts.secret = allFindings.filter((f) => f.scanType === '비밀정보 탐지').length;
+    counts.iac = allFindings.filter((f) => f.scanType === '설정 오류 분석').length;
   }
 
   const executionDurationMs = Math.max(1, Math.round(performance.now() - t0));
 
   return {
-    findings: allFindings.map(withKisa),
+    findings: maskSnippetsOnSecretLines(allFindings).map(withKisa),
     engines,
+    osvDb,
     counts,
-    filesScannedCount: files.length,
+    filesScannedCount: files.length - skippedLarge.length,
+    skippedLarge,
     codeFilesScanned,
     packagesChecked,
     executionDurationMs,

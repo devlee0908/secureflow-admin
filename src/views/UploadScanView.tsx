@@ -6,36 +6,38 @@ import { Badge } from '@/components/ui/badge';
 import { api, UploadScanResult, UploadScanSnapshotMeta } from '@/services/api';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { useDevSecOps } from '@/context/DevSecOpsContext';
-import { openUploadScanReport, downloadUploadScanReport, SEVERITY_ORDER, type ScanDiff } from '@/lib/uploadScanReport';
+import { openUploadScanReport, downloadUploadScanReport, SEVERITY_ORDER, SET_ASIDE_STATUSES, statusOf, type ScanDiff, type StatusById } from '@/lib/uploadScanReport';
 import type { ActiveMenu } from '@/components/layout/Sidebar';
 import { readZip } from '@/lib/unzip';
+import { classifyPath, EXCLUDE_CATEGORIES, REVIEWABLE, TEST_POLICY, totalExcluded, type ExcludedCounts, type ScanScope } from '@/lib/scanScope';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { KisaChecklistPanel, useKisaChecklist } from './KisaChecklistPanel';
 import { UploadScanProgress, applyProgress, initialSteps, type ScanSteps, type StepState, type StepStatus } from './UploadScanProgress';
-import { FolderUp, FileUp, FileArchive, Loader2, ScanSearch, FileText, Download, ShieldAlert, X, RefreshCw, Eye } from 'lucide-react';
+import { FolderUp, FileUp, FileArchive, Loader2, ScanSearch, FileText, Download, ShieldAlert, X, RefreshCw, Eye, ChevronDown, Info } from 'lucide-react';
 import { toast } from 'sonner';
 
 const SCAN_TYPES = ['소스코드 정적 분석', '의존성 취약점 분석', '비밀정보 탐지', '설정 오류 분석'];
-const IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', 'coverage', '.cache', 'vendor', '__pycache__', '.venv', 'venv', 'target']);
-const TEXT_EXTS = new Set([
-  'ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'py', 'go', 'java', 'kt', 'php', 'rb', 'cs', 'c', 'cc', 'cpp', 'h', 'hpp',
-  'swift', 'rs', 'scala', 'vue', 'svelte', 'html', 'sql', 'sh', 'json', 'yaml', 'yml', 'tf', 'tfvars', 'toml', 'xml',
-  'gradle', 'properties', 'lock', 'mod', 'sum', 'txt', 'cfg', 'ini',
-]);
-const SPECIAL_NAMES = /^(dockerfile|gemfile|pipfile|makefile|\.env.*)$/i;
-const MAX_FILE_BYTES = 512 * 1024;
 const MAX_FILES = 2000;
-const MAX_TOTAL_BYTES = 20 * 1024 * 1024; // server body cap is 25MB incl. JSON overhead
+const MAX_TOTAL_BYTES = 30 * 1024 * 1024; // server body cap is 36MB incl. JSON overhead
 
 type Picked = { path: string; file: File };
+type Excluded = { counts: ExcludedCounts; review: ExcludedPaths };
+type ExcludedPaths = Partial<Record<(typeof REVIEWABLE)[number], string[]>>;
+const NO_EXCLUDED: Excluded = { counts: {}, review: {} };
 
 const relPathOf = (f: File) => (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
 
-function isScannable(path: string, size: number) {
-  if (size > MAX_FILE_BYTES) return false;
-  const parts = path.split('/');
-  if (parts.some((p) => IGNORED_DIRS.has(p))) return false;
-  const name = parts[parts.length - 1];
-  const ext = name.includes('.') ? name.split('.').pop()!.toLowerCase() : '';
-  return SPECIAL_NAMES.test(name) || TEXT_EXTS.has(ext);
+/** Split candidates into scanned files and per-category exclusion counts (paths kept for the reviewable groups). */
+function partition<T>(items: T[], pathOf: (x: T) => string, sizeOf: (x: T) => number) {
+  const ok: T[] = [];
+  const ex: Excluded = { counts: {}, review: {} };
+  for (const x of items) {
+    const cat = classifyPath(pathOf(x), sizeOf(x));
+    if (!cat) { ok.push(x); continue; }
+    ex.counts[cat] = (ex.counts[cat] || 0) + 1;
+    if ((REVIEWABLE as string[]).includes(cat)) (ex.review[cat as keyof ExcludedPaths] ||= []).push(pathOf(x));
+  }
+  return { ok, ex };
 }
 
 const card = 'p-4 rounded-xl bg-white dark:bg-[#0f0f11] border border-zinc-200/80 dark:border-white/[0.08]';
@@ -47,9 +49,11 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
   const { currentUser, invalidateCache } = useDevSecOps();
   const [projectName, setProjectName] = useState('');
   const [picked, setPicked] = useState<Picked[]>([]);
-  const [ignoredCount, setIgnoredCount] = useState(0);
+  const [excluded, setExcluded] = useState<Excluded>(NO_EXCLUDED);
+  const [includeTests, setIncludeTests] = useState(false);
+  const [criteriaOpen, setCriteriaOpen] = useState(false);
   const [scanTypes, setScanTypes] = useState<string[]>(SCAN_TYPES);
-  const [engines, setEngines] = useState<{ semgrep: boolean; osvScanner: boolean; gitleaks?: boolean } | null>(null);
+  const [engines, setEngines] = useState<Awaited<ReturnType<typeof api.getScanEngines>>>(null);
   const [isScanning, setIsScanning] = useState(false);
   const [result, setResult] = useState<UploadScanResult | null>(null);
   const folderRef = useRef<HTMLInputElement | null>(null);
@@ -68,9 +72,9 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
     return true;
   };
 
-  const applyPicked = (ok: Picked[], ignored: number, defaultName?: string) => {
+  const applyPicked = (ok: Picked[], ex: Excluded, defaultName?: string) => {
     setPicked(ok);
-    setIgnoredCount(ignored);
+    setExcluded(ex);
     setResult(null);
     setProgress(null);
     if (!projectName && defaultName) setProjectName(defaultName);
@@ -79,9 +83,9 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
   const handlePick = (list: FileList | null) => {
     if (!list) return;
     const all = Array.from(list).map((file) => ({ path: relPathOf(file), file }));
-    const ok = all.filter((p) => isScannable(p.path, p.file.size));
+    const { ok, ex } = partition(all, (p) => p.path, (p) => p.file.size);
     if (tooMany(ok.length)) return;
-    applyPicked(ok, all.length - ok.length, all[0]?.path.includes('/') ? all[0].path.split('/')[0] : undefined);
+    applyPicked(ok, ex, all[0]?.path.includes('/') ? all[0].path.split('/')[0] : undefined);
   };
 
   // ZIP is unpacked in the browser and fed through the same filters as a folder upload.
@@ -90,14 +94,13 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
     setIsUnzipping(true);
     try {
       const { entries, skipped } = readZip(await zip.arrayBuffer());
-      const wanted = entries.filter((e) => isScannable(e.path, e.size)); // declared size, checked before inflating
+      const { ok: wanted, ex } = partition(entries, (e) => e.path, (e) => e.size); // declared size, checked before inflating
       if (tooMany(wanted.length)) return;
       const total = wanted.reduce((n, e) => n + e.size, 0);
       if (total > MAX_TOTAL_BYTES) {
         toast.error(`압축 해제 후 소스 용량이 ${(total / 1048576).toFixed(1)}MB입니다. 최대 ${MAX_TOTAL_BYTES / 1048576}MB까지 점검할 수 있습니다.`);
         return;
       }
-      const unsupported = skipped.length;
       const ok: Picked[] = [];
       for (const e of wanted) {
         try {
@@ -106,7 +109,8 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
           skipped.push({ path: e.path, reason: '압축 해제 실패' });
         }
       }
-      applyPicked(ok, entries.length - ok.length + unsupported, zip.name.replace(/\.zip$/i, ''));
+      if (skipped.length) ex.counts.zip = skipped.length;
+      applyPicked(ok, ex, zip.name.replace(/\.zip$/i, ''));
       if (skipped.length) toast.warning(`ZIP 항목 ${skipped.length}개를 건너뛰었습니다 (${skipped[0].reason} 등).`);
     } catch (err: any) {
       toast.error(err?.message || 'ZIP 파일을 읽지 못했습니다.');
@@ -131,7 +135,7 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
       mark('read', 'done', { count: files.length });
       mark('upload', 'running');
       let uploaded = false;
-      const res = await api.uploadSourceScan({ projectName: projectName || '업로드 소스코드', scanTypes, files }, (ev) => {
+      const res = await api.uploadSourceScan({ projectName: projectName || '업로드 소스코드', scanTypes, files, includeTests, excluded: excluded.counts }, (ev) => {
         if (!uploaded) { uploaded = true; mark('upload', 'done', { count: files.length }); }
         mark(ev.stage, ev.status, { count: ev.count, detail: ev.detail });
       });
@@ -154,7 +158,7 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
     <div className="space-y-6 animate-in fade-in-50 duration-200">
       <Breadcrumbs
         currentMenuTitle="소스코드 업로드 점검"
-        subtitle="소스코드 폴더를 업로드하면 SAST·의존성·비밀정보·설정 오류를 진단하고 보고서를 생성합니다. 업로드 파일은 점검 직후 서버에서 삭제됩니다."
+        subtitle="소스코드 폴더를 업로드하면 SAST·의존성·비밀정보·설정 오류를 진단하고 보고서를 생성합니다. 원본 소스 파일은 점검 직후 서버에서 삭제되며, 결함이 발견된 위치와 해당 코드 한 줄(비밀키는 가림 처리)은 점검 이력에 보관됩니다."
       />
 
       <Tabs defaultValue="new" className="space-y-4">
@@ -192,17 +196,23 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
               {isUnzipping ? <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> : <FileArchive className="w-4 h-4 mr-1.5" />} ZIP 선택
             </Button>
             {picked.length > 0 && (
-              <Button variant="ghost" onClick={() => { setPicked([]); setIgnoredCount(0); setResult(null); setProgress(null); }} disabled={isScanning}>
+              <Button variant="ghost" onClick={() => { setPicked([]); setExcluded(NO_EXCLUDED); setResult(null); setProgress(null); }} disabled={isScanning}>
                 <X className="w-4 h-4 mr-1" /> 선택 해제
               </Button>
             )}
           </div>
 
           <div className="text-xs text-zinc-500" aria-live="polite">
-            {picked.length > 0
-              ? `점검 대상 ${picked.length}개 파일 (${(totalBytes / 1024).toFixed(0)}KB)` + (ignoredCount ? ` · 제외 ${ignoredCount}개 (node_modules·바이너리·512KB 초과 등)` : '')
-              : '선택된 파일이 없습니다. 소스코드 최상위 폴더 또는 ZIP 파일을 선택하세요.'}
+            {picked.length > 0 ? (
+              <ExcludedSummary
+                scanned={picked.length}
+                totalKb={totalBytes / 1024}
+                excluded={excluded}
+                onCriteria={() => setCriteriaOpen(true)}
+              />
+            ) : '선택된 파일이 없습니다. 소스코드 최상위 폴더 또는 ZIP 파일을 선택하세요.'}
           </div>
+          <ScopeCriteriaDialog open={criteriaOpen} onOpenChange={setCriteriaOpen} />
 
           <fieldset className="space-y-2">
             <legend className="text-xs font-semibold text-zinc-600 dark:text-zinc-400 mb-1">점검 유형</legend>
@@ -221,6 +231,17 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
             </div>
           </fieldset>
 
+          <label className="flex items-center gap-1.5 text-sm cursor-pointer">
+            <input
+              type="checkbox"
+              className="accent-zinc-900 dark:accent-zinc-100"
+              checked={includeTests}
+              onChange={(e) => setIncludeTests(e.target.checked)}
+            />
+            테스트 코드도 정적 분석에 포함
+            <span className="text-xs text-zinc-500">(비밀키 탐지는 항상 포함)</span>
+          </label>
+
           <Button onClick={handleScan} disabled={isScanning || picked.length === 0}>
             {isScanning ? <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> : <ScanSearch className="w-4 h-4 mr-1.5" />}
             {isScanning ? '점검 중…' : '취약점 점검 시작'}
@@ -230,9 +251,17 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
         <div className={`${card} space-y-3`}>
           <div className="text-xs font-semibold text-zinc-600 dark:text-zinc-400">진단 엔진</div>
           <EngineRow label="내장 규칙 엔진" desc="SAST·Secret·SCA·IaC 패턴" on />
-          <EngineRow label="Semgrep CE" desc="AST·Taint(데이터 흐름) 정적 분석" on={engines?.semgrep} hint="pip install semgrep" />
-          <EngineRow label="OSV-Scanner" desc="실제 CVE/GHSA DB 의존성 대조" on={engines?.osvScanner} hint="winget install Google.OSVScanner" />
-          <EngineRow label="Gitleaks" desc="150+ 종 비밀키·토큰 탐지" on={engines?.gitleaks} hint="winget install Gitleaks.Gitleaks" />
+          <EngineRow label="Semgrep CE" desc="AST·Taint(데이터 흐름) 정적 분석" on={engines ? !!engines.semgrep : null} hint="pip install semgrep" />
+          <EngineRow label="OSV-Scanner" desc="실제 CVE/GHSA DB 의존성 대조" on={engines ? !!engines.osvScanner : null} hint="winget install Google.OSVScanner" />
+          {engines?.osvScanner && (
+            <div className={`-mt-1 text-[11px] ${engines.osvDb?.stale ? 'text-amber-600 dark:text-amber-400' : 'text-zinc-500'}`}>
+              {engines.osvDb
+                ? `오프라인 DB(${engines.osvDb.source === 'volume' ? '반입' : '이미지 내장'}) · 기준일 ${engines.osvDb.date}${engines.osvDb.stale ? ` · ${engines.osvDb.ageDays}일 경과, DB 갱신 필요` : ''}`
+                : '오프라인 DB 없음 · osv.dev 온라인 조회'}
+            </div>
+          )}
+          <EngineRow label="Gitleaks" desc="150+ 종 비밀키·토큰 탐지" on={engines ? !!engines.gitleaks : null} hint="winget install Gitleaks.Gitleaks" />
+          <EngineRow label="Trivy" desc="Dockerfile·K8s·Terraform 설정 오류 점검" on={engines ? !!engines.trivy : null} hint="winget install AquaSecurity.Trivy" />
           <p className="text-[11px] text-zinc-400">미설치 엔진은 건너뛰고 내장 엔진으로 점검합니다. 설치 후 서버를 재시작하세요.</p>
         </div>
       </div>
@@ -248,16 +277,128 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
   );
 };
 
-const EngineRow: React.FC<{ label: string; desc: string; on?: boolean; hint?: string }> = ({ label, desc, on, hint }) => (
+/** on: true = installed, false = not installed, null = still checking (do not flash "미설치"). */
+const EngineRow: React.FC<{ label: string; desc: string; on?: boolean | null; hint?: string }> = ({ label, desc, on, hint }) => (
   <div className="flex items-start justify-between gap-2">
     <div>
       <div className="text-sm font-medium">{label}</div>
       <div className="text-[11px] text-zinc-500">{desc}</div>
-      {!on && hint && <code className="text-[11px] text-zinc-400">{hint}</code>}
+      {on === false && hint && <code className="text-[11px] text-zinc-400">{hint}</code>}
     </div>
-    <Badge variant={on ? 'success' : 'neutral'} className="shrink-0 whitespace-nowrap">{on ? '사용' : '미설치'}</Badge>
+    <Badge variant={on ? 'success' : 'neutral'} className="shrink-0 whitespace-nowrap">{on ? '사용' : on === null ? '확인 중' : '미설치'}</Badge>
   </div>
 );
+
+const linkBtn = 'inline-flex items-center gap-0.5 text-sky-700 dark:text-sky-400 hover:underline';
+const scopeRow = 'grid grid-cols-[minmax(0,1fr)_3.5rem_minmax(0,1.4fr)] gap-3';
+
+/** One line by default; exclusion groups only on demand, raw file names only for the group worth double-checking. */
+const ExcludedSummary: React.FC<{ scanned: number; totalKb: number; excluded: Excluded; onCriteria: () => void }> = ({
+  scanned, totalKb, excluded, onCriteria,
+}) => {
+  const [open, setOpen] = useState(false);
+  const groups = EXCLUDE_CATEGORIES.filter((c) => excluded.counts[c.id]);
+  const total = groups.reduce((n, c) => n + (excluded.counts[c.id] || 0), 0);
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span>점검 대상 <b className="text-zinc-800 dark:text-zinc-200">{scanned}개</b> 파일 ({totalKb.toFixed(0)}KB)</span>
+        {total > 0 && (
+          <>
+            <span>·</span>
+            <button type="button" className={linkBtn} aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+              제외 {total}개 <ChevronDown className={`w-3.5 h-3.5 transition-transform ${open ? 'rotate-180' : ''}`} />
+            </button>
+          </>
+        )}
+        <button type="button" className={`${linkBtn} ml-auto !text-zinc-500`} onClick={onCriteria}>
+          <Info className="w-3.5 h-3.5" /> 진단 범위 기준
+        </button>
+      </div>
+      {open && total > 0 && (
+        <div className="rounded-lg bg-zinc-50 dark:bg-white/[0.03] border border-zinc-200/80 dark:border-white/[0.06] px-3 py-2 space-y-1">
+          {groups.map((c) => (
+            <div key={c.id}>
+              <div className={scopeRow}>
+                <span className="text-zinc-700 dark:text-zinc-300" title={c.examples}>{c.label}</span>
+                <span className="font-mono text-right">{excluded.counts[c.id]}개</span>
+                <span>{c.reason.split('.')[0]}</span>
+              </div>
+              {excluded.review[c.id as keyof ExcludedPaths]?.length ? (
+                <details className="mt-1">
+                  <summary className={`${linkBtn} cursor-pointer list-none`}>파일 보기</summary>
+                  <div className="mt-1 max-h-32 overflow-y-auto font-mono text-[11px] leading-5 text-zinc-500">
+                    {excluded.review[c.id as keyof ExcludedPaths]!.slice(0, 200).map((p) => <div key={p} className="truncate">{p}</div>)}
+                  </div>
+                </details>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const ScopeCriteriaDialog: React.FC<{ open: boolean; onOpenChange: (v: boolean) => void }> = ({ open, onOpenChange }) => (
+  <Dialog open={open} onOpenChange={onOpenChange}>
+    <DialogContent className="max-w-2xl">
+      <DialogHeader>
+        <DialogTitle>진단 범위 기준</DialogTitle>
+        <DialogDescription>아래 항목은 점검에서 제외하거나 따로 처리합니다. 같은 기준이 보고서의 「진단 범위」에 기록됩니다.</DialogDescription>
+      </DialogHeader>
+      <table className="w-full text-sm">
+        <thead className="text-xs text-zinc-500 border-b border-zinc-200 dark:border-white/[0.08]">
+          <tr><th className="text-left py-1.5 pr-3">대상</th><th className="text-left py-1.5 pr-3">처리</th><th className="text-left py-1.5">사유</th></tr>
+        </thead>
+        <tbody className="divide-y divide-zinc-100 dark:divide-white/[0.06] align-top">
+          {EXCLUDE_CATEGORIES.filter((c) => !c.legacy).map((c) => (
+            <tr key={c.id}>
+              <td className="py-1.5 pr-3">{c.label}<div className="text-[11px] text-zinc-400">{c.examples}</div></td>
+              <td className="py-1.5 pr-3 whitespace-nowrap">{c.handling}</td>
+              <td className="py-1.5 text-zinc-600 dark:text-zinc-400">{c.reason}</td>
+            </tr>
+          ))}
+          <tr>
+            <td className="py-1.5 pr-3">{TEST_POLICY.label}<div className="text-[11px] text-zinc-400">{TEST_POLICY.examples}</div></td>
+            <td className="py-1.5 pr-3 whitespace-nowrap">정적 분석 선택<br />비밀키 탐지 항상</td>
+            <td className="py-1.5 text-zinc-600 dark:text-zinc-400">{TEST_POLICY.reason}</td>
+          </tr>
+        </tbody>
+      </table>
+    </DialogContent>
+  </Dialog>
+);
+
+/** Bottom of the result list: collapsed by default, so the findings stay the focus. */
+const ScopeFooter = React.forwardRef<HTMLDetailsElement, { scope: ScanScope; scanned: number }>(({ scope, scanned }, ref) => (
+  <details ref={ref} className="border-t border-zinc-100 dark:border-white/[0.06] pt-3 text-xs text-zinc-500">
+    <summary className="cursor-pointer list-none flex items-center gap-1 font-medium text-zinc-600 dark:text-zinc-400">
+      <ChevronDown className="w-3.5 h-3.5" /> 진단 범위 · {scanned}개 파일 검사 · 제외 {totalExcluded(scope)}개
+    </summary>
+    <div className="mt-2 space-y-1 pl-5">
+      {EXCLUDE_CATEGORIES.filter((c) => scope.excluded[c.id]).map((c) => (
+        <div key={c.id} className={scopeRow}>
+          <span className="text-zinc-700 dark:text-zinc-300">{c.label}</span>
+          <span className="font-mono text-right">{scope.excluded[c.id]}개</span>
+          <span>{c.reason}</span>
+        </div>
+      ))}
+      {scope.serverSkipped > 0 && (
+        <div className={scopeRow}>
+          <span className="text-zinc-700 dark:text-zinc-300">서버 검증 제외</span>
+          <span className="font-mono text-right">{scope.serverSkipped}개</span>
+          <span>허용되지 않는 경로·중복 경로·크기 초과</span>
+        </div>
+      )}
+      <div className={scopeRow}>
+        <span className="text-zinc-700 dark:text-zinc-300">{TEST_POLICY.label}</span>
+        <span className="font-mono text-right">{scope.testFiles}개</span>
+        <span>{scope.includeTests ? '정적 분석 포함 (전체 점검)' : '정적 분석 제외 · 비밀키 탐지는 포함'}</span>
+      </div>
+    </div>
+  </details>
+));
 
 const ResultPanel: React.FC<{
   result: UploadScanResult;
@@ -265,25 +406,45 @@ const ResultPanel: React.FC<{
   diff?: ScanDiff;
   onNavigate: (menu: ActiveMenu, filter?: any) => void;
 }> = ({ result, author, diff, onNavigate }) => {
+  const statusById = useStatusById();
+  const isAside = (f: { id: string; status?: string }) => SET_ASIDE_STATUSES.has(statusOf(f, statusById));
+  const setAside = result.findings.filter(isAside).length;
+  const openFindings = useMemo(() => result.findings.filter((f) => !isAside(f)), [result, statusById]); // eslint-disable-line react-hooks/exhaustive-deps
+  const checklist = useKisaChecklist(result.projectId);
   const sortedFindings = useMemo(
     () => [...result.findings].sort((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity)),
     [result],
   );
+  const scopeRef = useRef<HTMLDetailsElement>(null);
+  const showScope = () => {
+    if (!scopeRef.current) return;
+    scopeRef.current.open = true;
+    scopeRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  };
   return (
       <div className={`${card} space-y-4`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="font-semibold text-zinc-900 dark:text-white">점검 결과 · {result.projectName}</div>
             <div className="text-xs text-zinc-500 font-mono">
-              {result.run?.id} · {result.filesWritten}개 파일 · {result.metrics?.executionDurationMs ?? '-'}ms
+              {result.run?.id} · {result.filesWritten}개 파일 검사
+              {result.scope && (
+                <> · <button type="button" className={linkBtn} onClick={showScope}>제외 {totalExcluded(result.scope)}개</button></>
+              )}
+              {' · '}{result.metrics?.executionDurationMs ?? '-'}ms
               {diff && ` · 직전 회차 대비 신규 ${diff.added} · 해결 ${diff.resolved} · 유지 ${diff.persisting}`}
             </div>
+            {!!(result.reconciled?.resolved || result.reconciled?.reopened) && (
+              <div className="text-xs text-emerald-700 dark:text-emerald-400">
+                취약점·결함 관리 반영: 자동 해결 {result.reconciled.resolved}건 · 재오픈 {result.reconciled.reopened}건
+              </div>
+            )}
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" onClick={() => openUploadScanReport(result, author, diff)}>
+            <Button size="sm" onClick={() => openUploadScanReport(result, author, diff, statusById, checklist.data)}>
               <FileText className="w-4 h-4 mr-1.5" /> 보고서 보기
             </Button>
-            <Button size="sm" variant="outline" onClick={() => downloadUploadScanReport(result, author, diff)}>
+            <Button size="sm" variant="outline" onClick={() => downloadUploadScanReport(result, author, diff, statusById, checklist.data)}>
               <Download className="w-4 h-4 mr-1.5" /> 보고서 다운로드
             </Button>
             <Button size="sm" variant="outline" onClick={() => onNavigate('findings')}>
@@ -296,25 +457,28 @@ const ResultPanel: React.FC<{
           {SEVERITY_ORDER.map((s) => (
             <div key={s} className="rounded-lg border border-zinc-200/80 dark:border-white/[0.08] p-3">
               <Badge variant={sevVariant(s) as any}>{s}</Badge>
-              <div className="text-2xl font-bold font-mono mt-1">{result.findings.filter((f) => f.severity === s).length}</div>
+              <div className="text-2xl font-bold font-mono mt-1">{result.findings.filter((f) => f.severity === s && !isAside(f)).length}</div>
             </div>
           ))}
         </div>
+        {setAside > 0 && (
+          <p className="text-xs text-zinc-500">오탐·예외 승인으로 처리된 {setAside}건은 집계에서 제외했습니다 (목록에는 흐리게 표시).</p>
+        )}
 
         {sortedFindings.length === 0 ? (
           <p className="text-sm text-emerald-600">탐지된 결함이 없습니다.</p>
         ) : (
           <ul className="divide-y divide-zinc-100 dark:divide-white/[0.06]">
             {sortedFindings.map((f) => (
-              <li key={f.id}>
+              <li key={f.id} className={isAside(f) ? 'opacity-50' : undefined}>
                 <details className="py-2.5 group">
                   <summary className="flex items-start gap-3 cursor-pointer list-none">
                     <Badge variant={sevVariant(f.severity) as any} className="shrink-0">{f.severity}</Badge>
                     <div className="min-w-0 flex-1">
                       <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100 truncate">{f.title}</div>
-                      <div className="text-xs text-zinc-500 font-mono truncate">{f.filePath} · {f.lineNumber} · {f.tool}</div>
+                      <div className="text-xs text-zinc-500 font-mono truncate">{f.filePath} · {f.lineNumber} · {f.tool}{statusOf(f, statusById) !== '신규' ? ` · ${statusOf(f, statusById)}` : ''}</div>
                       {f.kisa && (
-                        <div className="text-[11px] text-sky-700 dark:text-sky-400 truncate">KISA {f.kisa.id} {f.kisa.name}{f.cwe ? ` · ${f.cwe}` : ''}</div>
+                        <div className="text-[11px] text-sky-700 dark:text-sky-400 truncate">KISA CR{f.kisa.id} {f.kisa.name}{f.cwe ? ` · ${f.cwe}` : ''}</div>
                       )}
                     </div>
                   </summary>
@@ -331,7 +495,16 @@ const ResultPanel: React.FC<{
           </ul>
         )}
 
-        {result.skipped.length > 0 && (
+        <details className="rounded-lg border border-zinc-200/80 dark:border-white/[0.08] p-3">
+          <summary className="cursor-pointer text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+            KISA 진단 체크리스트 <span className="font-normal text-xs text-zinc-500">설계단계 20 · 구현단계 49 · 항목별 Y/N/N/A 판정</span>
+          </summary>
+          <div className="mt-3"><KisaChecklistPanel checklist={checklist} open={openFindings} /></div>
+        </details>
+
+        {result.scope ? (
+          <ScopeFooter ref={scopeRef} scope={result.scope} scanned={result.filesWritten} />
+        ) : result.skipped.length > 0 && (
           <p className="text-xs text-zinc-500">서버에서 제외된 파일 {result.skipped.length}개 (경로·크기 제한)</p>
         )}
       </div>
@@ -340,7 +513,14 @@ const ResultPanel: React.FC<{
 
 type Snapshot = UploadScanSnapshotMeta & { payload: UploadScanResult };
 
+/** Current triage status per finding id, from 취약점·결함 관리. */
+function useStatusById(): StatusById {
+  const { findings } = useDevSecOps();
+  return useMemo(() => new Map(findings.map((f) => [f.id, f.status])), [findings]);
+}
+
 const UploadScanHistory: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: any) => void }> = ({ onNavigate }) => {
+  const statusById = useStatusById();
   const [list, setList] = useState<UploadScanSnapshotMeta[] | null>(null);
   const [project, setProject] = useState('');
   const [query, setQuery] = useState('');
@@ -365,7 +545,7 @@ const UploadScanHistory: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: any)
     );
   }, [list, project, query]);
 
-  const withSnapshot = async (runId: string, fn: (s: Snapshot) => void) => {
+  const withSnapshot = async (runId: string, fn: (s: Snapshot) => void | Promise<void>) => {
     setBusyId(runId);
     try {
       let snap = cache.current.get(runId);
@@ -373,7 +553,7 @@ const UploadScanHistory: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: any)
         snap = await api.getUploadScan(runId);
         cache.current.set(runId, snap);
       }
-      fn(snap);
+      await fn(snap);
     } catch (err: any) {
       toast.error(err?.message || '점검 결과를 불러오지 못했습니다.');
     } finally {
@@ -453,11 +633,11 @@ const UploadScanHistory: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: any)
                           {busyId === s.runId ? <Loader2 className="w-4 h-4 animate-spin" /> : <Eye className="w-4 h-4" />}
                         </Button>
                         <Button size="sm" variant="ghost" disabled={busyId === s.runId} aria-label="보고서 보기"
-                          onClick={() => withSnapshot(s.runId, (x) => openUploadScanReport(x.payload, x.actor, x.summary.diff))}>
+                          onClick={() => withSnapshot(s.runId, async (x) => openUploadScanReport(x.payload, x.actor, x.summary.diff, statusById, await api.getKisaChecklist(x.projectId).catch(() => null)))}>
                           <FileText className="w-4 h-4" />
                         </Button>
                         <Button size="sm" variant="ghost" disabled={busyId === s.runId} aria-label="보고서 다운로드"
-                          onClick={() => withSnapshot(s.runId, (x) => downloadUploadScanReport(x.payload, x.actor, x.summary.diff))}>
+                          onClick={() => withSnapshot(s.runId, async (x) => downloadUploadScanReport(x.payload, x.actor, x.summary.diff, statusById, await api.getKisaChecklist(x.projectId).catch(() => null)))}>
                           <Download className="w-4 h-4" />
                         </Button>
                       </div>

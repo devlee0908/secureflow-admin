@@ -9,13 +9,15 @@ import { execFileSync } from 'node:child_process';
  *   - Semgrep CE   : AST + taint (dataflow) SAST, 30+ languages  (pip install semgrep)
  *   - OSV-Scanner  : real CVE/GHSA lookup for lockfiles/manifests (https://github.com/google/osv-scanner)
  *   - Gitleaks     : 150+ secret/credential detectors          (https://github.com/gitleaks/gitleaks)
+ *   - Trivy        : IaC misconfiguration checks (Dockerfile, Kubernetes, Terraform, Helm) (https://trivy.dev)
  * Each engine is used only if its CLI is on PATH; otherwise the built-in rules still run.
  */
 
-// Comma-separated Semgrep registry packs (or local rule paths for offline use).
+// Comma-separated Semgrep registry packs, or local rule files. The Docker image points this at rule files
+// baked in at build time, so scans need no network and give the same result for the same image.
 const SEMGREP_CONFIGS = (process.env.SEMGREP_CONFIG || 'p/default,p/owasp-top-ten,p/cwe-top-25')
   .split(',').map((s) => s.trim()).filter(Boolean);
-const ENGINE_TIMEOUT_MS = Number(process.env.EXTERNAL_SCANNER_TIMEOUT_MS) || 120000;
+export const ENGINE_TIMEOUT_MS = Number(process.env.EXTERNAL_SCANNER_TIMEOUT_MS) || 120000;
 const MAX_BUFFER = 64 * 1024 * 1024;
 
 const VERSION_ARGS = { gitleaks: ['version'] };
@@ -33,11 +35,44 @@ function isAvailable(cmd) {
   return availability.get(cmd);
 }
 
+// ---------------------------------------------------------------- OSV offline vulnerability DB
+// A DB on the mounted volume (refreshed by hand in air-gapped sites) wins over the one baked into the image.
+// With a DB, OSV-Scanner runs fully offline (--offline): no osv.dev lookups, no registry resolution.
+export const OSV_DB_DIRS = [
+  { source: 'volume', dir: process.env.OSV_DB_VOLUME_DIR || '/var/lib/secureflow/osv-db' },
+  { source: 'image', dir: process.env.OSV_DB_IMAGE_DIR || '/opt/osv-db' },
+];
+export const OSV_DB_STALE_DAYS = 30;
+
+/** Returns { source, dir, date: 'YYYY-MM-DD', ageDays, stale, ecosystems } for the DB in use, or null (online mode). */
+export function getOsvDbInfo(dirs = OSV_DB_DIRS, now = Date.now()) {
+  for (const { source, dir } of dirs) {
+    const root = path.join(dir, 'osv-scalibr');
+    let zips = [];
+    try {
+      zips = fs.readdirSync(root).filter((e) => fs.existsSync(path.join(root, e, 'all.zip')));
+    } catch { continue; }
+    if (!zips.length) continue;
+    // DB_DATE is written when the DB is downloaded; otherwise trust the oldest file time.
+    let date;
+    try { date = fs.readFileSync(path.join(dir, 'DB_DATE'), 'utf8').trim().slice(0, 10); } catch {}
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) {
+      const oldest = Math.min(...zips.map((e) => fs.statSync(path.join(root, e, 'all.zip')).mtimeMs));
+      date = new Date(oldest).toISOString().slice(0, 10);
+    }
+    const ageDays = Math.floor((now - Date.parse(`${date}T00:00:00Z`)) / 86400000);
+    return { source, dir, date, ageDays, stale: ageDays > OSV_DB_STALE_DAYS, ecosystems: zips.sort() };
+  }
+  return null;
+}
+
 export function getExternalEngineStatus() {
   return {
     semgrep: isAvailable('semgrep'),
     osvScanner: isAvailable('osv-scanner'),
     gitleaks: isAvailable('gitleaks'),
+    trivy: isAvailable('trivy'),
+    osvDb: getOsvDbInfo(),
   };
 }
 
@@ -45,13 +80,20 @@ function findingId(projectId, ...parts) {
   return `FND-EXT-${crypto.createHash('sha1').update([projectId, ...parts].join(':')).digest('hex').slice(0, 8).toUpperCase()}`;
 }
 
-function readLine(targetDir, relPath, lineNo) {
+function readRawLine(targetDir, relPath, lineNo) {
   try {
-    const lines = fs.readFileSync(path.join(targetDir, relPath), 'utf8').split(/\r?\n/);
-    return (lines[lineNo - 1] || '').trim().slice(0, 160);
+    return fs.readFileSync(path.join(targetDir, relPath), 'utf8').split(/\r?\n/)[lineNo - 1] || '';
   } catch {
     return '';
   }
+}
+
+const readLine = (targetDir, relPath, lineNo) => readRawLine(targetDir, relPath, lineNo).trim().slice(0, 160);
+
+/** Keep only the code before the match; the matched secret and everything after it is masked. */
+export function maskFromColumn(rawLine, col) {
+  const before = rawLine.slice(0, Math.max(0, (col || 1) - 1)).trim();
+  return `${before.slice(-60)}${before ? ' ' : ''}***[MASKED]`;
 }
 
 const toRel = (targetDir, p) => {
@@ -97,7 +139,7 @@ export function normalizeSemgrep(json, targetDir, base) {
   return [...groups.values()].map(({ r, relPath, line, meta, cwe, ruleIds }) => {
     const ruleName = String(r.check_id || 'semgrep-rule').split('.').pop();
     const secret = isSecretRule(r.check_id || '');
-    const snippet = readLine(targetDir, relPath, line);
+    const snippet = secret ? maskFromColumn(readRawLine(targetDir, relPath, line), r.start?.col) : readLine(targetDir, relPath, line);
     const owasp = meta.owasp ? [].concat(meta.owasp) : [];
     return {
       ...base,
@@ -109,7 +151,7 @@ export function normalizeSemgrep(json, targetDir, base) {
       severity: semgrepSeverity(r),
       filePath: relPath,
       lineNumber: `Line ${line}`,
-      codeSnippet: secret ? `${snippet.slice(0, 24)}***[MASKED]` : snippet,
+      codeSnippet: snippet,
       cwe: cwe || undefined,
       owasp: owasp.length ? owasp : undefined,
       remediationGuide: [
@@ -223,11 +265,43 @@ ${l.Description}` : ''}`,
   });
 }
 
+// ---------------------------------------------------------------- Trivy (IaC)
+
+const TRIVY_SEVERITY = { CRITICAL: '치명적', HIGH: '높음', MEDIUM: '중간', LOW: '낮음', UNKNOWN: '정보' };
+
+export function normalizeTrivy(json, targetDir, base) {
+  const out = [];
+  for (const result of json?.Results || []) {
+    const relPath = toRel(targetDir, result.Target);
+    for (const m of result.Misconfigurations || []) {
+      if (m.Status && m.Status !== 'FAIL') continue;
+      const line = m.CauseMetadata?.StartLine || 0;
+      const checkId = m.AVDID || m.ID;
+      out.push({
+        ...base,
+        id: findingId(base.projectId, relPath, line, checkId),
+        scanType: '설정 오류 분석',
+        tool: 'Trivy',
+        title: `${checkId}: ${m.Title || m.Message || 'IaC 설정 오류'}`,
+        description: `${relPath}${line ? `:${line}` : ''} — ${m.Message || m.Description || ''}`.trim(),
+        severity: TRIVY_SEVERITY[m.Severity] || '중간',
+        filePath: relPath,
+        lineNumber: line ? `Line ${line}` : 'config',
+        codeSnippet: line ? readLine(targetDir, relPath, line) : '',
+        remediationGuide: [m.Resolution, m.PrimaryURL ? `참고: ${m.PrimaryURL}` : ''].filter(Boolean).join('\n')
+          || 'Trivy 점검 항목 설명을 참고하여 설정을 수정하십시오.',
+        history: [{ timestamp: base.createdAt, actor: 'Trivy', action: `점검 항목 ${checkId} 위반 탐지` }],
+      });
+    }
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------- runner
 
-function runJson(cmd, args, cwd, okExitCodes = [0]) {
+function runJson(cmd, args, cwd, okExitCodes = [0], env) {
   try {
-    return JSON.parse(execFileSync(cmd, args, { cwd, stdio: 'pipe', timeout: ENGINE_TIMEOUT_MS, maxBuffer: MAX_BUFFER, windowsHide: true }).toString('utf8'));
+    return JSON.parse(execFileSync(cmd, args, { cwd, env: env ? { ...process.env, ...env } : undefined, stdio: 'pipe', timeout: ENGINE_TIMEOUT_MS, maxBuffer: MAX_BUFFER, windowsHide: true }).toString('utf8'));
   } catch (err) {
     // osv-scanner exits 1 when vulnerabilities are found; stdout still holds valid JSON.
     if (okExitCodes.includes(err?.status) && err.stdout?.length) {
@@ -237,16 +311,22 @@ function runJson(cmd, args, cwd, okExitCodes = [0]) {
   }
 }
 
-const errText = (err) => `error: ${String(err?.message || err).split('\n')[0].slice(0, 160)}`;
+// execFileSync kills an engine at ENGINE_TIMEOUT_MS: report it as 'timeout' so the UI can say so plainly
+// (the other engines' results still count; findings of a timed-out engine are never auto-resolved).
+export const errText = (err) =>
+  err?.code === 'ETIMEDOUT' || err?.signal === 'SIGTERM'
+    ? 'timeout'
+    : `error: ${String(err?.message || err).split('\n')[0].slice(0, 160)}`;
 
 /**
  * Run every available external engine on targetDir.
- * Returns { findings, engines: { semgrep|osvScanner|gitleaks: 'ok'|'unavailable'|'skipped'|'no-lockfile'|'error: ...' } }.
+ * Returns { findings, engines: { semgrep|osvScanner|gitleaks|trivy: 'ok'|'unavailable'|'skipped'|'no-lockfile'|'error: ...' } }.
  * onProgress({ stage, status: 'running'|'done'|'skipped'|'error', count?, detail? }) is called around each engine.
  */
-export function runExternalEngines(targetDir, base, { sast = true, sca = true, secret = true } = {}, onProgress = () => {}) {
+export function runExternalEngines(targetDir, base, { sast = true, sca = true, secret = true, iac = true } = {}, onProgress = () => {}) {
   const findings = [];
   const engines = {};
+  let osvDb = null;
   let before = 0;
   const start = (stage) => { before = findings.length; onProgress({ stage, status: 'running' }); };
   const finish = (stage, state) => onProgress({
@@ -259,7 +339,9 @@ export function runExternalEngines(targetDir, base, { sast = true, sca = true, s
   if (sast && isAvailable('semgrep')) {
     start('semgrep');
     try {
-      const args = ['scan', ...SEMGREP_CONFIGS.flatMap((c) => ['--config', c]), '--json', '--metrics=off', '--quiet', '--disable-version-check', '.'];
+      const args = ['scan', ...SEMGREP_CONFIGS.flatMap((c) => ['--config', c]), '--json', '--metrics=off', '--quiet', '--disable-version-check',
+        // Semgrep's own default is 1MB; match the 2MB upload limit for source files.
+        '--max-target-bytes', String(2 * 1024 * 1024), '.'];
       findings.push(...normalizeSemgrep(runJson('semgrep', args, targetDir), targetDir, base));
       engines.semgrep = 'ok';
     } catch (err) {
@@ -273,7 +355,10 @@ export function runExternalEngines(targetDir, base, { sast = true, sca = true, s
   if (sca && isAvailable('osv-scanner')) {
     start('osv');
     try {
-      const json = runJson('osv-scanner', ['scan', 'source', '-r', '--format', 'json', '.'], targetDir, [0, 1]);
+      const db = getOsvDbInfo();
+      const args = ['scan', 'source', '-r', '--format', 'json', ...(db ? ['--offline'] : []), '.'];
+      const json = runJson('osv-scanner', args, targetDir, [0, 1], db ? { OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY: db.dir } : undefined);
+      osvDb = db;
       findings.push(...normalizeOsv(json, targetDir, base));
       engines.osvScanner = 'ok';
     } catch (err) {
@@ -312,5 +397,20 @@ export function runExternalEngines(targetDir, base, { sast = true, sca = true, s
   }
   finish('gitleaks', engines.gitleaks);
 
-  return { findings, engines };
+  if (iac && isAvailable('trivy')) {
+    start('trivy');
+    try {
+      // --skip-check-update: use the checks embedded in the pinned binary (offline, reproducible).
+      const json = runJson('trivy', ['config', '--format', 'json', '--quiet', '--skip-check-update', '--exit-code', '0', '.'], targetDir);
+      findings.push(...normalizeTrivy(json, targetDir, base));
+      engines.trivy = 'ok';
+    } catch (err) {
+      engines.trivy = errText(err);
+    }
+  } else {
+    engines.trivy = iac ? 'unavailable' : 'skipped';
+  }
+  finish('trivy', engines.trivy);
+
+  return { findings, engines, osvDb };
 }

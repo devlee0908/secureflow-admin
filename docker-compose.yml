@@ -16,6 +16,8 @@ services:
       - GITHUB_WEBHOOK_SECRET=${GITHUB_WEBHOOK_SECRET:-secureflow-secret-key-2026}
     volumes:
       - secureflow_data:/app/server/data
+      # Air-gapped sites: drop a refreshed OSV DB here (see osv-db/README.md); empty = use the DB baked into the image.
+      - ./osv-db:/var/lib/secureflow/osv-db:ro
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s

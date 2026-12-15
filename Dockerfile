@@ -21,9 +21,12 @@ FROM node:22-slim AS runner
 #   - Semgrep CE   : AST/taint SAST (Python venv, pinned)
 #   - OSV-Scanner  : CVE/GHSA dependency lookup (pinned release binary, SHA-256 verified)
 #   - Gitleaks     : secret detection (pinned release archive, SHA-256 verified)
+#   - Trivy        : IaC misconfiguration checks (pinned release archive, SHA-256 verified, embedded checks)
+# Semgrep registry rules are downloaded at build time, so scans run offline and give the same result for one image.
 ARG SEMGREP_VERSION=1.188.0
 ARG OSV_SCANNER_VERSION=2.7.1
 ARG GITLEAKS_VERSION=8.30.1
+ARG TRIVY_VERSION=0.76.2
 ARG TARGETARCH=amd64
 RUN apt-get update \
  && apt-get install -y --no-install-recommends python3 python3-venv ca-certificates curl \
@@ -47,12 +50,34 @@ RUN apt-get update \
  && echo "${GL_SHA}  /tmp/gitleaks.tar.gz" | sha256sum -c - \
  && tar -xzf /tmp/gitleaks.tar.gz -C /usr/local/bin gitleaks \
  && chmod 755 /usr/local/bin/gitleaks && rm /tmp/gitleaks.tar.gz \
+ && case "${TARGETARCH}" in \
+      amd64) TV_ARCH=64bit; TV_SHA=bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf ;; \
+      arm64) TV_ARCH=ARM64; TV_SHA=ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3 ;; \
+    esac \
+ && curl -fsSL -o /tmp/trivy.tar.gz \
+      "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-${TV_ARCH}.tar.gz" \
+ && echo "${TV_SHA}  /tmp/trivy.tar.gz" | sha256sum -c - \
+ && tar -xzf /tmp/trivy.tar.gz -C /usr/local/bin trivy \
+ && chmod 755 /usr/local/bin/trivy && rm /tmp/trivy.tar.gz \
+ && mkdir -p /opt/semgrep-rules \
+ && for pack in default owasp-top-ten cwe-top-25; do \
+      curl -fsSL -o "/opt/semgrep-rules/${pack}.yml" "https://semgrep.dev/c/p/${pack}"; \
+    done \
+ && chmod -R a+rX /opt/semgrep-rules \
+ && for eco in npm PyPI Maven Go crates.io RubyGems Packagist NuGet Pub; do \
+      mkdir -p "/opt/osv-db/osv-scalibr/${eco}" \
+      && curl -fsSL -o "/opt/osv-db/osv-scalibr/${eco}/all.zip" "https://osv-vulnerabilities.storage.googleapis.com/${eco}/all.zip"; \
+    done \
+ && date -u +%F > /opt/osv-db/DB_DATE \
+ && chmod -R a+rX /opt/osv-db \
  && apt-get purge -y curl && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3001
 ENV PATH="/opt/semgrep/bin:${PATH}"
+# Offline OSV DB baked in above; a DB in the mounted /var/lib/secureflow/osv-db takes precedence (see osv-db/README.md).
+ENV SEMGREP_CONFIG=/opt/semgrep-rules/default.yml,/opt/semgrep-rules/owasp-top-ten.yml,/opt/semgrep-rules/cwe-top-25.yml
 
 # Create persistent data volume directory with strict ownership
 RUN mkdir -p /app/server/data && chown -R node:node /app
