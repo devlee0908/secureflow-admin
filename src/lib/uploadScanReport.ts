@@ -162,10 +162,25 @@ ${findings.length ? `<table><thead><tr><th>#</th><th>심각도</th><th>유형/�
 </body></html>`;
 }
 
-export function openUploadScanReport(result: UploadScanResult, author: string, diff?: ScanDiff, statusById?: StatusById, checklist?: KisaChecklist | null) {
+/**
+ * Open the report tab inside the click handler: browsers block window.open after an await,
+ * so callers that fetch first reserve the tab here and pass it to openUploadScanReport.
+ */
+export function reserveReportWindow(): Window | null {
+  const w = window.open('', '_blank');
+  if (w) {
+    w.opener = null;
+    w.document.title = '보고서 생성 중…';
+    w.document.body.textContent = '보고서를 생성하고 있습니다…';
+  }
+  return w;
+}
+
+export function openUploadScanReport(result: UploadScanResult, author: string, diff?: ScanDiff, statusById?: StatusById, checklist?: KisaChecklist | null, target?: Window | null) {
   const blob = new Blob([buildUploadScanReportHtml(result, author, diff, statusById, checklist)], { type: 'text/html;charset=utf-8' });
   const url = URL.createObjectURL(blob);
-  window.open(url, '_blank', 'noopener');
+  if (target && !target.closed) target.location.href = url;
+  else window.open(url, '_blank', 'noopener');
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 

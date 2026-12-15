@@ -6,7 +6,7 @@ import { Badge } from '@/components/ui/badge';
 import { api, UploadScanResult, UploadScanSnapshotMeta } from '@/services/api';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { useDevSecOps } from '@/context/DevSecOpsContext';
-import { openUploadScanReport, downloadUploadScanReport, SEVERITY_ORDER, SET_ASIDE_STATUSES, statusOf, type ScanDiff, type StatusById } from '@/lib/uploadScanReport';
+import { openUploadScanReport, downloadUploadScanReport, reserveReportWindow, SEVERITY_ORDER, SET_ASIDE_STATUSES, statusOf, type ScanDiff, type StatusById } from '@/lib/uploadScanReport';
 import type { ActiveMenu } from '@/components/layout/Sidebar';
 import { readZip } from '@/lib/unzip';
 import { classifyPath, EXCLUDE_CATEGORIES, REVIEWABLE, TEST_POLICY, totalExcluded, type ExcludedCounts, type ScanScope } from '@/lib/scanScope';
@@ -17,6 +17,8 @@ import { UploadScanProgress, applyProgress, initialSteps, type ScanSteps, type S
 import { FolderUp, FileUp, FileArchive, Loader2, ScanSearch, FileText, Download, ShieldAlert, X, RefreshCw, Eye, ChevronDown, Info } from 'lucide-react';
 import { toast } from 'sonner';
 
+/** Findings rendered per "더 보기" step: hundreds of expandable rows at once make the panel sluggish. */
+const PAGE = 50;
 const SCAN_TYPES = ['소스코드 정적 분석', '의존성 취약점 분석', '비밀정보 탐지', '설정 오류 분석'];
 const MAX_FILES = 2000;
 const MAX_TOTAL_BYTES = 30 * 1024 * 1024; // server body cap is 36MB incl. JSON overhead
@@ -62,6 +64,13 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
   const zipRef = useRef<HTMLInputElement>(null);
   const [isUnzipping, setIsUnzipping] = useState(false);
   const [progress, setProgress] = useState<{ steps: ScanSteps; startedAt: number; endedAt?: number } | null>(null);
+  const progressRef = useRef<HTMLDivElement>(null);
+  const resultRef = useRef<HTMLDivElement>(null);
+  // Progress and result render below the form: bring each into view when it appears
+  // (scroll-mt clears the 56px sticky header).
+  const scanning = !!progress && !progress.endedAt;
+  useEffect(() => { if (scanning) progressRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, [scanning]);
+  useEffect(() => { if (result) resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, [result]);
 
   useEffect(() => {
     api.getScanEngines().then(setEngines);
@@ -267,8 +276,16 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
         </div>
       </div>
 
-      {progress && <UploadScanProgress className={card} steps={progress.steps} startedAt={progress.startedAt} endedAt={progress.endedAt} />}
-      {result && <ResultPanel result={result} author={currentUser.name} onNavigate={onNavigate} />}
+      {progress && (
+        <div ref={progressRef} className="scroll-mt-[72px]">
+          <UploadScanProgress className={card} steps={progress.steps} startedAt={progress.startedAt} endedAt={progress.endedAt} />
+        </div>
+      )}
+      {result && (
+        <div ref={resultRef} className="scroll-mt-[72px]">
+          <ResultPanel result={result} author={currentUser.name} onNavigate={onNavigate} />
+        </div>
+      )}
         </TabsContent>
         <TabsContent value="history">
           <UploadScanHistory onNavigate={onNavigate} />
@@ -416,6 +433,24 @@ const ResultPanel: React.FC<{
     () => [...result.findings].sort((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity)),
     [result],
   );
+  const [sev, setSev] = useState<string | null>(null);
+  const [tool, setTool] = useState('');
+  const [state, setState] = useState<'all' | 'open' | 'aside'>('all');
+  const [q, setQ] = useState('');
+  const [shown, setShown] = useState(PAGE);
+  const tools = useMemo(() => Array.from(new Set(result.findings.map((f) => f.tool))).sort(), [result]);
+  const filtered = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    return sortedFindings.filter((f) =>
+      (!sev || f.severity === sev) &&
+      (!tool || f.tool === tool) &&
+      (state === 'all' || (state === 'aside') === isAside(f)) &&
+      (!needle || `${f.title} ${f.filePath} ${f.cwe || ''} ${f.kisa ? 'CR' + f.kisa.id + ' ' + f.kisa.name : ''}`.toLowerCase().includes(needle)),
+    );
+  }, [sortedFindings, sev, tool, state, q, statusById]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => setShown(PAGE), [sev, tool, state, q, result]);
+  const filtering = !!(sev || tool || state !== 'all' || q.trim());
+  const clearFilters = () => { setSev(null); setTool(''); setState('all'); setQ(''); };
   const scopeRef = useRef<HTMLDetailsElement>(null);
   const showScope = () => {
     if (!scopeRef.current) return;
@@ -448,7 +483,7 @@ const ResultPanel: React.FC<{
             <Button size="sm" variant="outline" onClick={() => downloadUploadScanReport(result, author, diff, statusById, checklist.data)}>
               <Download className="w-4 h-4 mr-1.5" /> 보고서 다운로드
             </Button>
-            <Button size="sm" variant="outline" onClick={() => onNavigate('findings')}>
+            <Button size="sm" variant="outline" onClick={() => onNavigate('findings', { search: result.projectName })}>
               <ShieldAlert className="w-4 h-4 mr-1.5" /> 취약점·결함 관리에서 보기
             </Button>
           </div>
@@ -456,21 +491,50 @@ const ResultPanel: React.FC<{
 
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
           {SEVERITY_ORDER.map((s) => (
-            <div key={s} className="rounded-lg border border-zinc-200/80 dark:border-white/[0.08] p-3">
+            <button
+              key={s}
+              type="button"
+              aria-pressed={sev === s}
+              title={sev === s ? '심각도 필터 해제' : `${s}만 보기`}
+              onClick={() => setSev((cur) => (cur === s ? null : s))}
+              className={`text-left rounded-lg border p-3 transition-colors hover:bg-zinc-50 dark:hover:bg-white/[0.04] ${sev === s ? 'border-sky-500 ring-1 ring-sky-500' : 'border-zinc-200/80 dark:border-white/[0.08]'}`}
+            >
               <Badge variant={sevVariant(s) as any}>{s}</Badge>
               <div className="text-2xl font-bold font-mono mt-1">{result.findings.filter((f) => f.severity === s && !isAside(f)).length}</div>
-            </div>
+            </button>
           ))}
         </div>
         {setAside > 0 && (
           <p className="text-xs text-zinc-500">오탐·예외 승인으로 처리된 {setAside}건은 집계에서 제외했습니다 (목록에는 흐리게 표시).</p>
         )}
 
+        {sortedFindings.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Input className="h-8 max-w-xs text-sm" placeholder="제목·파일·CWE·KISA 검색" value={q} onChange={(e) => setQ(e.target.value)} aria-label="결함 검색" />
+            <select aria-label="엔진 필터" value={tool} onChange={(e) => setTool(e.target.value)}
+              className="h-8 rounded-md border border-zinc-200 dark:border-white/[0.08] bg-transparent px-2 text-sm">
+              <option value="">전체 엔진</option>
+              {tools.map((t) => <option key={t} value={t}>{t}</option>)}
+            </select>
+            <select aria-label="처리 상태 필터" value={state} onChange={(e) => setState(e.target.value as typeof state)}
+              className="h-8 rounded-md border border-zinc-200 dark:border-white/[0.08] bg-transparent px-2 text-sm">
+              <option value="all">전체 상태</option>
+              <option value="open">조치 대상</option>
+              <option value="aside">오탐·예외 승인</option>
+            </select>
+            {filtering && <button type="button" className={linkBtn} onClick={clearFilters}>필터 초기화</button>}
+            <span className="text-xs text-zinc-500 ml-auto">{filtering ? `${filtered.length} / ${sortedFindings.length}건` : `${sortedFindings.length}건`}</span>
+          </div>
+        )}
+
         {sortedFindings.length === 0 ? (
           <p className="text-sm text-emerald-600">탐지된 결함이 없습니다.</p>
+        ) : filtered.length === 0 ? (
+          <p className="text-sm text-zinc-500">조건에 맞는 결함이 없습니다. <button type="button" className={linkBtn} onClick={clearFilters}>필터 초기화</button></p>
         ) : (
+          <>
           <ul className="divide-y divide-zinc-100 dark:divide-white/[0.06]">
-            {sortedFindings.map((f) => (
+            {filtered.slice(0, shown).map((f) => (
               <li key={f.id} className={isAside(f) ? 'opacity-50' : undefined}>
                 <details className="py-2.5 group">
                   <summary className="flex items-start gap-3 cursor-pointer list-none">
@@ -494,6 +558,12 @@ const ResultPanel: React.FC<{
               </li>
             ))}
           </ul>
+          {filtered.length > shown && (
+            <Button variant="outline" size="sm" className="w-full" onClick={() => setShown((n) => n + PAGE)}>
+              더 보기 ({shown} / {filtered.length}건 표시 중)
+            </Button>
+          )}
+          </>
         )}
 
         <details className="rounded-lg border border-zinc-200/80 dark:border-white/[0.08] p-3">
@@ -546,7 +616,7 @@ const UploadScanHistory: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: any)
     );
   }, [list, project, query]);
 
-  const withSnapshot = async (runId: string, fn: (s: Snapshot) => void | Promise<void>) => {
+  const withSnapshot = async (runId: string, fn: (s: Snapshot) => void | Promise<void>, onError?: () => void) => {
     setBusyId(runId);
     try {
       let snap = cache.current.get(runId);
@@ -556,6 +626,7 @@ const UploadScanHistory: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: any)
       }
       await fn(snap);
     } catch (err: any) {
+      onError?.();
       toast.error(err?.message || '점검 결과를 불러오지 못했습니다.');
     } finally {
       setBusyId(null);
@@ -642,7 +713,7 @@ const UploadScanHistory: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: any)
                           {busyId === s.runId ? <Loader2 className="w-4 h-4 animate-spin" /> : <Eye className="w-4 h-4" />}
                         </Button>
                         <Button size="sm" variant="ghost" disabled={busyId === s.runId} aria-label="보고서 보기"
-                          onClick={() => withSnapshot(s.runId, async (x) => openUploadScanReport(x.payload, x.actor, x.summary.diff, statusById, await api.getKisaChecklist(x.projectId).catch(() => null)))}>
+                          onClick={() => { const win = reserveReportWindow(); withSnapshot(s.runId, async (x) => openUploadScanReport(x.payload, x.actor, x.summary.diff, statusById, await api.getKisaChecklist(x.projectId).catch(() => null), win), () => win?.close()); }}>
                           <FileText className="w-4 h-4" />
                         </Button>
                         <Button size="sm" variant="ghost" disabled={busyId === s.runId} aria-label="보고서 다운로드"
