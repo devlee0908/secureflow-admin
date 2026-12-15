@@ -14,7 +14,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { KisaChecklistPanel, useKisaChecklist } from './KisaChecklistPanel';
 import { UploadScanProgress, applyProgress, initialSteps, type ScanSteps, type StepState, type StepStatus } from './UploadScanProgress';
-import { FolderUp, FileUp, Loader2, ScanSearch, FileText, Download, ShieldAlert, X, RefreshCw, Eye, ChevronDown, Info } from 'lucide-react';
+import { FolderUp, FileUp, Loader2, ScanSearch, FileText, Download, ShieldAlert, X, RefreshCw, Eye, ChevronDown, ChevronRight, Info } from 'lucide-react';
 import { toast } from 'sonner';
 
 /** Findings rendered per "더 보기" step: hundreds of expandable rows at once make the panel sluggish. */
@@ -454,41 +454,73 @@ const ScopeCriteriaDialog: React.FC<{ open: boolean; onOpenChange: (v: boolean) 
 );
 
 /** Bottom of the result list: collapsed by default, so the findings stay the focus. */
-const ScopeFooter = React.forwardRef<HTMLDetailsElement, { scope: ScanScope; scanned: number }>(({ scope, scanned }, ref) => (
-  <details ref={ref} className="border-t border-zinc-100 dark:border-white/[0.06] pt-3 text-xs text-zinc-500">
-    <summary className="cursor-pointer list-none flex items-center gap-1 font-medium text-zinc-600 dark:text-zinc-400">
-      <ChevronDown className="w-3.5 h-3.5" /> 진단 범위 · {scanned}개 파일 검사 · 제외 {totalExcluded(scope)}개
-    </summary>
-    <div className="mt-2 space-y-1 pl-5">
-      {EXCLUDE_CATEGORIES.filter((c) => scope.excluded[c.id]).map((c) => (
-        <div key={c.id} className={scopeRow}>
-          <span className="text-zinc-700 dark:text-zinc-300">{c.label}</span>
-          <span className="font-mono text-right">{scope.excluded[c.id]}개</span>
-          <span>{c.reason}</span>
-        </div>
-      ))}
-      {scope.serverSkipped > 0 && (
-        <div className={scopeRow}>
-          <span className="text-zinc-700 dark:text-zinc-300">서버 검증 제외</span>
-          <span className="font-mono text-right">{scope.serverSkipped}개</span>
-          <span>허용되지 않는 경로·중복 경로·크기 초과</span>
-        </div>
-      )}
-      <div className={scopeRow}>
-        <span className="text-zinc-700 dark:text-zinc-300">{TEST_POLICY.label}</span>
-        <span className="font-mono text-right">{scope.testFiles}개</span>
-        <span>{scope.includeTests ? '정적 분석 포함 (전체 점검)' : '정적 분석 제외 · 비밀키 탐지는 포함'}</span>
+const ScopeDetails: React.FC<{ scope: ScanScope; scanned: number }> = ({ scope, scanned }) => (
+  <div className="space-y-1 text-xs text-zinc-500">
+    <div className="font-medium text-zinc-600 dark:text-zinc-400 mb-2">{scanned}개 파일 검사 · 제외 {totalExcluded(scope)}개</div>
+    {EXCLUDE_CATEGORIES.filter((c) => scope.excluded[c.id]).map((c) => (
+      <div key={c.id} className={scopeRow}>
+        <span className="text-zinc-700 dark:text-zinc-300">{c.label}</span>
+        <span className="font-mono text-right">{scope.excluded[c.id]}개</span>
+        <span>{c.reason}</span>
       </div>
+    ))}
+    {scope.serverSkipped > 0 && (
+      <div className={scopeRow}>
+        <span className="text-zinc-700 dark:text-zinc-300">서버 검증 제외</span>
+        <span className="font-mono text-right">{scope.serverSkipped}개</span>
+        <span>허용되지 않는 경로·중복 경로·크기 초과</span>
+      </div>
+    )}
+    <div className={scopeRow}>
+      <span className="text-zinc-700 dark:text-zinc-300">{TEST_POLICY.label}</span>
+      <span className="font-mono text-right">{scope.testFiles}개</span>
+      <span>{scope.includeTests ? '정적 분석 포함 (전체 점검)' : '정적 분석 제외 · 비밀키 탐지는 포함'}</span>
     </div>
-  </details>
-));
+  </div>
+);
+
+type ScanFinding = UploadScanResult['findings'][number];
+const enginesOf = (f: ScanFinding) => f.engines?.length ? f.engines : [f.tool];
+const fmtDuration = (ms?: number) => (ms == null ? '-' : ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}초`);
+const chevron = 'w-4 h-4 shrink-0 mt-0.5 text-zinc-400 transition-transform';
+
+/** One finding; `lineOnly` drops the title when it sits under a group that already shows it. */
+const FindingRow: React.FC<{ f: ScanFinding; status: string; aside: boolean; lineOnly?: boolean }> = ({ f, status, aside, lineOnly }) => (
+  <li className={aside ? 'opacity-50' : undefined}>
+    <details className="py-2.5 group/row">
+      <summary className="flex items-start gap-3 cursor-pointer list-none">
+        <ChevronRight className={`${chevron} group-open/row:rotate-90`} />
+        {!lineOnly && <Badge variant={sevVariant(f.severity) as any} className="shrink-0">{f.severity}</Badge>}
+        <div className="min-w-0 flex-1">
+          {!lineOnly && <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100 truncate">{f.title}</div>}
+          <div className="text-xs text-zinc-500 font-mono truncate">
+            {lineOnly ? f.lineNumber : `${f.filePath} · ${f.lineNumber} · ${enginesOf(f).join(' + ')}`}{status !== '신규' ? ` · ${status}` : ''}
+            {lineOnly && f.codeSnippet ? <span className="text-zinc-400"> — {f.codeSnippet}</span> : null}
+          </div>
+          {!lineOnly && f.kisa && (
+            <div className="text-[11px] text-sky-700 dark:text-sky-400 truncate">KISA CR{f.kisa.id} {f.kisa.name}{f.cwe ? ` · ${f.cwe}` : ''}</div>
+          )}
+        </div>
+      </summary>
+      <div className="mt-2 ml-7 space-y-2 text-xs">
+        {f.codeSnippet && (
+          <pre className="p-2 rounded bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200/80 dark:border-white/[0.08] whitespace-pre-wrap break-all">{f.codeSnippet}</pre>
+        )}
+        <p className="text-zinc-600 dark:text-zinc-400 whitespace-pre-line">{f.description}</p>
+        <p className="text-emerald-700 dark:text-emerald-400 whitespace-pre-line">{f.remediationGuide}</p>
+      </div>
+    </details>
+  </li>
+);
 
 const ResultPanel: React.FC<{
   result: UploadScanResult;
   author: string;
   diff?: ScanDiff;
+  /** In the history side panel the sheet header already shows name, date and run id. */
+  inSheet?: boolean;
   onNavigate: (menu: ActiveMenu, filter?: any) => void;
-}> = ({ result, author, diff, onNavigate }) => {
+}> = ({ result, author, diff, inSheet, onNavigate }) => {
   const statusById = useStatusById();
   const isAside = (f: { id: string; status?: string }) => SET_ASIDE_STATUSES.has(statusOf(f, statusById));
   const setAside = result.findings.filter(isAside).length;
@@ -498,42 +530,57 @@ const ResultPanel: React.FC<{
     () => [...result.findings].sort((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity)),
     [result],
   );
+  const [tab, setTab] = useState('findings');
   const [sev, setSev] = useState<string | null>(null);
   const [tool, setTool] = useState('');
   const [state, setState] = useState<'all' | 'open' | 'aside'>('all');
   const [q, setQ] = useState('');
+  const [grouped, setGrouped] = useState(true);
   const [shown, setShown] = useState(PAGE);
-  const tools = useMemo(() => Array.from(new Set(result.findings.map((f) => f.tool))).sort(), [result]);
+  const tools = useMemo(() => Array.from(new Set(result.findings.flatMap(enginesOf))).sort(), [result]);
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
     return sortedFindings.filter((f) =>
       (!sev || f.severity === sev) &&
-      (!tool || f.tool === tool) &&
+      (!tool || enginesOf(f).includes(tool)) &&
       (state === 'all' || (state === 'aside') === isAside(f)) &&
       (!needle || `${f.title} ${f.filePath} ${f.cwe || ''} ${f.kisa ? 'CR' + f.kisa.id + ' ' + f.kisa.name : ''}`.toLowerCase().includes(needle)),
     );
   }, [sortedFindings, sev, tool, state, q, statusById]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => setShown(PAGE), [sev, tool, state, q, result]);
+  // Same rule in the same file → one row with its lines underneath (first-seen order keeps severity sort).
+  const groups = useMemo(() => {
+    const m = new Map<string, ScanFinding[]>();
+    for (const f of filtered) {
+      const k = grouped ? `${f.title}\u0000${f.filePath}` : f.id;
+      m.set(k, [...(m.get(k) || []), f]);
+    }
+    return [...m.values()];
+  }, [filtered, grouped]);
+  useEffect(() => setShown(PAGE), [sev, tool, state, q, grouped, result]);
   const filtering = !!(sev || tool || state !== 'all' || q.trim());
   const clearFilters = () => { setSev(null); setTool(''); setState('all'); setQ(''); };
-  const scopeRef = useRef<HTMLDetailsElement>(null);
-  const showScope = () => {
-    if (!scopeRef.current) return;
-    scopeRef.current.open = true;
-    scopeRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  };
+  const hasRepeats = groups.length < filtered.length || !grouped;
+  const row = (f: ScanFinding, lineOnly?: boolean) => (
+    <FindingRow key={f.id} f={f} status={statusOf(f, statusById)} aside={isAside(f)} lineOnly={lineOnly} />
+  );
+  const unit = grouped ? '개 항목' : '건';
   return (
       <div className={`${card} space-y-4`}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div className="font-semibold text-zinc-900 dark:text-white">점검 결과 · {result.projectName}</div>
-            <div className="text-xs text-zinc-500 font-mono">
-              {result.run?.id} · {result.filesWritten}개 파일 검사
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            {!inSheet && <div className="font-semibold text-zinc-900 dark:text-white">점검 결과 · {result.projectName}</div>}
+            <div className="text-sm text-zinc-700 dark:text-zinc-300">
+              조치 대상 <b className="text-zinc-900 dark:text-white">{openFindings.length}건</b>
+              {setAside > 0 && <span className="text-zinc-500"> · 오탐·예외 승인 {setAside}건 제외</span>}
+              {diff && <span className="text-zinc-500"> · 직전 회차 대비 신규 {diff.added} · 해결 {diff.resolved} · 유지 {diff.persisting}</span>}
+            </div>
+            <div className="text-xs text-zinc-500">
+              {result.filesWritten}개 파일 검사
               {result.scope && (
-                <> · <button type="button" className={linkBtn} onClick={showScope}>제외 {totalExcluded(result.scope)}개</button></>
+                <> · <button type="button" className={linkBtn} onClick={() => setTab('scope')}>제외 {totalExcluded(result.scope)}개</button></>
               )}
-              {' · '}{result.metrics?.executionDurationMs ?? '-'}ms
-              {diff && ` · 직전 회차 대비 신규 ${diff.added} · 해결 ${diff.resolved} · 유지 ${diff.persisting}`}
+              {' · '}{fmtDuration(result.metrics?.executionDurationMs)}
+              {!inSheet && result.run?.id && <span className="font-mono text-zinc-400"> · {result.run.id}</span>}
             </div>
             {!!(result.reconciled?.resolved || result.reconciled?.reopened) && (
               <div className="text-xs text-emerald-700 dark:text-emerald-400">
@@ -561,7 +608,7 @@ const ResultPanel: React.FC<{
               type="button"
               aria-pressed={sev === s}
               title={sev === s ? '심각도 필터 해제' : `${s}만 보기`}
-              onClick={() => setSev((cur) => (cur === s ? null : s))}
+              onClick={() => { setSev((cur) => (cur === s ? null : s)); setTab('findings'); }}
               className={`text-left rounded-lg border p-3 transition-colors hover:bg-zinc-50 dark:hover:bg-white/[0.04] ${sev === s ? 'border-sky-500 ring-1 ring-sky-500' : 'border-zinc-200/80 dark:border-white/[0.08]'}`}
             >
               <Badge variant={sevVariant(s) as any}>{s}</Badge>
@@ -569,80 +616,94 @@ const ResultPanel: React.FC<{
             </button>
           ))}
         </div>
-        {setAside > 0 && (
-          <p className="text-xs text-zinc-500">오탐·예외 승인으로 처리된 {setAside}건은 집계에서 제외했습니다 (목록에는 흐리게 표시).</p>
-        )}
 
-        {sortedFindings.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2">
-            <Input className="h-8 max-w-xs text-sm" placeholder="제목·파일·CWE·KISA 검색" value={q} onChange={(e) => setQ(e.target.value)} aria-label="결함 검색" />
-            <select aria-label="엔진 필터" value={tool} onChange={(e) => setTool(e.target.value)}
-              className="h-8 rounded-md border border-zinc-200 dark:border-white/[0.08] bg-transparent px-2 text-sm">
-              <option value="">전체 엔진</option>
-              {tools.map((t) => <option key={t} value={t}>{t}</option>)}
-            </select>
-            <select aria-label="처리 상태 필터" value={state} onChange={(e) => setState(e.target.value as typeof state)}
-              className="h-8 rounded-md border border-zinc-200 dark:border-white/[0.08] bg-transparent px-2 text-sm">
-              <option value="all">전체 상태</option>
-              <option value="open">조치 대상</option>
-              <option value="aside">오탐·예외 승인</option>
-            </select>
-            {filtering && <button type="button" className={linkBtn} onClick={clearFilters}>필터 초기화</button>}
-            <span className="text-xs text-zinc-500 ml-auto">{filtering ? `${filtered.length} / ${sortedFindings.length}건` : `${sortedFindings.length}건`}</span>
-          </div>
-        )}
+        <Tabs value={tab} onValueChange={setTab}>
+          <TabsList>
+            <TabsTrigger value="findings">결함 목록 ({sortedFindings.length})</TabsTrigger>
+            <TabsTrigger value="kisa">KISA 체크리스트</TabsTrigger>
+            <TabsTrigger value="scope">진단 범위</TabsTrigger>
+          </TabsList>
 
-        {sortedFindings.length === 0 ? (
-          <p className="text-sm text-emerald-600">탐지된 결함이 없습니다.</p>
-        ) : filtered.length === 0 ? (
-          <p className="text-sm text-zinc-500">조건에 맞는 결함이 없습니다. <button type="button" className={linkBtn} onClick={clearFilters}>필터 초기화</button></p>
-        ) : (
-          <>
-          <ul className="divide-y divide-zinc-100 dark:divide-white/[0.06]">
-            {filtered.slice(0, shown).map((f) => (
-              <li key={f.id} className={isAside(f) ? 'opacity-50' : undefined}>
-                <details className="py-2.5 group">
-                  <summary className="flex items-start gap-3 cursor-pointer list-none">
-                    <Badge variant={sevVariant(f.severity) as any} className="shrink-0">{f.severity}</Badge>
-                    <div className="min-w-0 flex-1">
-                      <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100 truncate">{f.title}</div>
-                      <div className="text-xs text-zinc-500 font-mono truncate">{f.filePath} · {f.lineNumber} · {f.tool}{statusOf(f, statusById) !== '신규' ? ` · ${statusOf(f, statusById)}` : ''}</div>
-                      {f.kisa && (
-                        <div className="text-[11px] text-sky-700 dark:text-sky-400 truncate">KISA CR{f.kisa.id} {f.kisa.name}{f.cwe ? ` · ${f.cwe}` : ''}</div>
-                      )}
-                    </div>
-                  </summary>
-                  <div className="mt-2 ml-14 space-y-2 text-xs">
-                    {f.codeSnippet && (
-                      <pre className="p-2 rounded bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200/80 dark:border-white/[0.08] whitespace-pre-wrap break-all">{f.codeSnippet}</pre>
-                    )}
-                    <p className="text-zinc-600 dark:text-zinc-400 whitespace-pre-line">{f.description}</p>
-                    <p className="text-emerald-700 dark:text-emerald-400 whitespace-pre-line">{f.remediationGuide}</p>
-                  </div>
-                </details>
-              </li>
-            ))}
-          </ul>
-          {filtered.length > shown && (
-            <Button variant="outline" size="sm" className="w-full" onClick={() => setShown((n) => n + PAGE)}>
-              더 보기 ({shown} / {filtered.length}건 표시 중)
-            </Button>
-          )}
-          </>
-        )}
+          <TabsContent value="findings" className="space-y-3">
+            {sortedFindings.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                <Input className="h-8 max-w-xs text-sm" placeholder="제목·파일·CWE·KISA 검색" value={q} onChange={(e) => setQ(e.target.value)} aria-label="결함 검색" />
+                <select aria-label="엔진 필터" value={tool} onChange={(e) => setTool(e.target.value)}
+                  className="h-8 rounded-md border border-zinc-200 dark:border-white/[0.08] bg-transparent px-2 text-sm">
+                  <option value="">전체 엔진</option>
+                  {tools.map((t) => <option key={t} value={t}>{t}</option>)}
+                </select>
+                <select aria-label="처리 상태 필터" value={state} onChange={(e) => setState(e.target.value as typeof state)}
+                  className="h-8 rounded-md border border-zinc-200 dark:border-white/[0.08] bg-transparent px-2 text-sm">
+                  <option value="all">전체 상태</option>
+                  <option value="open">조치 대상</option>
+                  <option value="aside">오탐·예외 승인</option>
+                </select>
+                {hasRepeats && (
+                  <label className="flex items-center gap-1.5 text-sm text-zinc-600 dark:text-zinc-400 cursor-pointer">
+                    <input type="checkbox" checked={grouped} onChange={(e) => setGrouped(e.target.checked)} /> 같은 규칙 묶기
+                  </label>
+                )}
+                {filtering && <button type="button" className={linkBtn} onClick={clearFilters}>필터 초기화</button>}
+                <span className="text-xs text-zinc-500 ml-auto">
+                  {filtering ? `${filtered.length} / ${sortedFindings.length}건` : `${sortedFindings.length}건`}
+                  {grouped && groups.length < filtered.length && ` · ${groups.length}개 항목`}
+                </span>
+              </div>
+            )}
 
-        <details className="rounded-lg border border-zinc-200/80 dark:border-white/[0.08] p-3">
-          <summary className="cursor-pointer text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-            KISA 진단 체크리스트 <span className="font-normal text-xs text-zinc-500">설계단계 20 · 구현단계 49 · 항목별 Y/N/N/A 판정</span>
-          </summary>
-          <div className="mt-3"><KisaChecklistPanel checklist={checklist} open={openFindings} /></div>
-        </details>
+            {sortedFindings.length === 0 ? (
+              <p className="text-sm text-emerald-600">탐지된 결함이 없습니다.</p>
+            ) : filtered.length === 0 ? (
+              <p className="text-sm text-zinc-500">조건에 맞는 결함이 없습니다. <button type="button" className={linkBtn} onClick={clearFilters}>필터 초기화</button></p>
+            ) : (
+              <>
+              <ul className="divide-y divide-zinc-100 dark:divide-white/[0.06]">
+                {groups.slice(0, shown).map((g) => g.length === 1 ? row(g[0]) : (
+                  <li key={g[0].id}>
+                    <details className="py-2.5 group/grp">
+                      <summary className="flex items-start gap-3 cursor-pointer list-none">
+                        <ChevronRight className={`${chevron} group-open/grp:rotate-90`} />
+                        <Badge variant={sevVariant(g[0].severity) as any} className="shrink-0">{g[0].severity}</Badge>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100 truncate">{g[0].title}</div>
+                          <div className="text-xs text-zinc-500 font-mono truncate">
+                            {g[0].filePath} · <b className="text-zinc-700 dark:text-zinc-300">{g.length}곳</b> ({g.slice(0, 5).map((f) => (f.lineNumber || '').replace('Line ', '')).join(', ')}{g.length > 5 ? ' …' : ''}행) · {Array.from(new Set(g.flatMap(enginesOf))).join(' + ')}
+                          </div>
+                          {g[0].kisa && (
+                            <div className="text-[11px] text-sky-700 dark:text-sky-400 truncate">KISA CR{g[0].kisa.id} {g[0].kisa.name}{g[0].cwe ? ` · ${g[0].cwe}` : ''}</div>
+                          )}
+                        </div>
+                      </summary>
+                      <ul className="ml-7 mt-1 pl-3 border-l border-zinc-200 dark:border-white/[0.08] divide-y divide-zinc-100 dark:divide-white/[0.06]">
+                        {g.map((f) => row(f, true))}
+                      </ul>
+                    </details>
+                  </li>
+                ))}
+              </ul>
+              {groups.length > shown && (
+                <Button variant="outline" size="sm" className="w-full" onClick={() => setShown((n) => n + PAGE)}>
+                  더 보기 ({shown} / {groups.length}{unit} 표시 중)
+                </Button>
+              )}
+              </>
+            )}
+          </TabsContent>
 
-        {result.scope ? (
-          <ScopeFooter ref={scopeRef} scope={result.scope} scanned={result.filesWritten} />
-        ) : result.skipped.length > 0 && (
-          <p className="text-xs text-zinc-500">서버에서 제외된 파일 {result.skipped.length}개 (경로·크기 제한)</p>
-        )}
+          <TabsContent value="kisa">
+            <p className="text-xs text-zinc-500 mb-3">설계단계 20 · 구현단계 49 · 항목별 Y/N/N/A 판정</p>
+            <KisaChecklistPanel checklist={checklist} open={openFindings} />
+          </TabsContent>
+
+          <TabsContent value="scope">
+            {result.scope ? (
+              <ScopeDetails scope={result.scope} scanned={result.filesWritten} />
+            ) : (
+              <p className="text-xs text-zinc-500">{result.filesWritten}개 파일 검사{result.skipped.length > 0 ? ` · 서버에서 제외된 파일 ${result.skipped.length}개 (경로·크기 제한)` : ''}</p>
+            )}
+          </TabsContent>
+        </Tabs>
       </div>
   );
 };
@@ -809,6 +870,7 @@ const UploadScanHistory: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: any)
                 result={selected.payload}
                 author={selected.actor}
                 diff={selected.summary.diff}
+                inSheet
                 onNavigate={(menu, filter) => { setSelected(null); onNavigate(menu, filter); }}
               />
             </>

@@ -249,3 +249,25 @@ it('KISA checklist: 20 design + 49 implementation rows, 30 auto-detectable, verd
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it('mergeSameLine: one finding per file + line + KISA item across engines, higher severity wins', async () => {
+  const { mergeSameLine } = await import('../scanners/realCodeScanner.js');
+  const base = { scanType: '소스코드 정적 분석', filePath: 'a.js', lineNumber: 'Line 1', history: [], createdAt: 't' };
+  const out = mergeSameLine([
+    { ...base, id: 'B1', tool: '내장 규칙 (SAST)', severity: '높음', title: 'eval (CWE-94)', cwe: 'CWE-94', kisa: { id: '1-2' } },
+    { ...base, id: 'S1', tool: 'Semgrep CE', severity: '중간', title: 'eval-detected', cwe: 'CWE-95', kisa: { id: '1-2' } },
+    { ...base, id: 'S2', tool: 'Semgrep CE', severity: '치명적', title: 'sqli', cwe: 'CWE-89', kisa: { id: '1-1' } },
+    { ...base, id: 'B2', tool: '내장 규칙 (SAST)', severity: '중간', title: 'sql', cwe: 'CWE-89', kisa: { id: '1-1' }, lineNumber: 'Line 1' },
+    { ...base, id: 'X1', scanType: '비밀정보 탐지', tool: 'Gitleaks', severity: '높음', title: 'key' },
+  ]);
+  assert.equal(out.length, 3);
+  const evalF = out.find((f) => f.kisa?.id === '1-2');
+  assert.equal(evalF.id, 'B1');
+  assert.equal(evalF.severity, '높음');
+  assert.deepEqual(evalF.engines, ['내장 규칙 (SAST)', 'Semgrep CE']);
+  const sqli = out.find((f) => f.kisa?.id === '1-1');
+  assert.equal(sqli.id, 'S2'); // the critical Semgrep finding outranks the built-in one
+  assert.deepEqual(sqli.engines, ['Semgrep CE', '내장 규칙 (SAST)']);
+  assert.equal(sqli.history.length, 1);
+  assert.ok(out.find((f) => f.id === 'X1') && !out.find((f) => f.id === 'X1').engines);
+});

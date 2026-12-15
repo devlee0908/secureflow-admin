@@ -62,7 +62,7 @@ it('normalizes Semgrep, OSV-Scanner and Gitleaks JSON into findings', () => {
     assert.match(sg.remediationGuide, /동일 위치 탐지 규칙 2개/);
     assert.equal(sg.severity, '치명적');
     assert.equal(sg.codeSnippet, 'os.system(cmd)');
-    assert.equal(sg.title, 'dangerous-system-call (CWE-78)');
+    assert.equal(sg.title, '운영체제 명령어 삽입 (CWE-78) · dangerous-system-call');
 
     const [osv] = normalizeOsv({
       results: [{

@@ -99,6 +99,8 @@ export interface Finding {
   cwe?: string;
   /** 행안부·KISA 소프트웨어 보안약점 진단가이드(2021) 구현단계 항목 */
   kisa?: { id: string; category: string; name: string } | null;
+  /** Engines that flagged this file + line + weakness (upload scan merges them into one finding). */
+  engines?: string[];
 }
 
 export type DeploymentEnvironment = '개발' | '검증' | '운영';

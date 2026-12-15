@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { kisaForCwe } from '../compliance/kisaWeaknesses.js';
 
 /**
  * Optional free/OSS engines that deepen the built-in regex scanner:
@@ -101,7 +102,7 @@ const toRel = (targetDir, p) => {
   return (path.isAbsolute(s) ? path.relative(targetDir, s) : s).replace(/\\/g, '/').replace(/^\.\//, '');
 };
 
-const SEVERITY_RANK = { 치명적: 4, 높음: 3, 중간: 2, 낮음: 1, 정보: 0 };
+export const SEVERITY_RANK = { 치명적: 4, 높음: 3, 중간: 2, 낮음: 1, 정보: 0 };
 
 // ---------------------------------------------------------------- Semgrep
 
@@ -141,12 +142,14 @@ export function normalizeSemgrep(json, targetDir, base) {
     const secret = isSecretRule(r.check_id || '');
     const snippet = secret ? maskFromColumn(readRawLine(targetDir, relPath, line), r.start?.col) : readLine(targetDir, relPath, line);
     const owasp = meta.owasp ? [].concat(meta.owasp) : [];
+    // Rule ids are English slugs: lead with the KISA weakness name when the CWE maps to one.
+    const kisa = kisaForCwe(cwe);
     return {
       ...base,
       id: findingId(base.projectId, relPath, line, cwe || r.check_id),
       scanType: secret ? '비밀정보 탐지' : '소스코드 정적 분석',
       tool: 'Semgrep CE',
-      title: cwe ? `${ruleName} (${cwe})` : ruleName,
+      title: kisa ? `${kisa.name} (${cwe}) · ${ruleName}` : cwe ? `${ruleName} (${cwe})` : ruleName,
       description: `${relPath}:${line} — ${r.extra?.message || ''}`.trim(),
       severity: semgrepSeverity(r),
       filePath: relPath,

@@ -97,7 +97,7 @@ export function buildUploadScanReportHtml(result: UploadScanResult, author: stri
       (f, i) => `<tr${SET_ASIDE_STATUSES.has(statusOf(f, statusById)) ? ' class="aside"' : ''}>
   <td>${i + 1}</td>
   <td><span class="sev" style="${SEV_STYLE[f.severity] || ''}">${e(f.severity)}</span></td>
-  <td>${e(f.scanType)}<br><small>${e(f.tool)}</small><br><small>상태: ${e(statusOf(f, statusById))}</small></td>
+  <td>${e(f.scanType)}<br><small>${e((f.engines?.length ? f.engines : [f.tool]).join(" + "))}</small><br><small>상태: ${e(statusOf(f, statusById))}</small></td>
   <td><b>${e(f.title)}</b><div class="loc">${e(f.filePath)} · ${e(f.lineNumber)}</div>
     <div class="loc">${f.kisa ? `KISA CR${e(f.kisa.id)} ${e(f.kisa.name)}` : 'KISA 해당 항목 없음'}${f.cwe ? ` · ${e(f.cwe)}` : ''}</div>
     ${f.codeSnippet ? `<pre>${e(f.codeSnippet)}</pre>` : ''}

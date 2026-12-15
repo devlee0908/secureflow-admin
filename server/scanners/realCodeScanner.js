@@ -3,7 +3,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import os from 'node:os';
-import { runExternalEngines } from './externalScanners.js';
+import { runExternalEngines, SEVERITY_RANK } from './externalScanners.js';
 import { withKisa } from '../compliance/kisaWeaknesses.js';
 import { isTestPath, fileByteLimit } from './uploadScan.js';
 
@@ -511,8 +511,9 @@ export function scanDirectory({
 
   const executionDurationMs = Math.max(1, Math.round(performance.now() - t0));
 
+
   return {
-    findings: maskSnippetsOnSecretLines(allFindings).map(withKisa),
+    findings: mergeSameLine(maskSnippetsOnSecretLines(allFindings).map(withKisa)),
     engines,
     osvDb,
     counts,
@@ -522,4 +523,31 @@ export function scanDirectory({
     packagesChecked,
     executionDurationMs,
   };
+}
+
+/**
+ * The built-in rules and Semgrep often flag the same line for the same weakness, with different
+ * CWEs (eval: CWE-94 vs CWE-95) but the same KISA item. Keep one finding per file + line + weakness:
+ * the higher severity wins, and `engines` lists every engine that found it.
+ */
+export function mergeSameLine(findings) {
+  const byKey = new Map();
+  const out = [];
+  for (const f of findings) {
+    if (f.scanType !== '소스코드 정적 분석') { out.push(f); continue; }
+    const key = `${f.filePath}:${f.lineNumber}:${f.kisa?.id || f.cwe || f.title}`;
+    const g = byKey.get(key);
+    if (!g) {
+      const kept = { ...f, engines: [f.tool] };
+      byKey.set(key, kept);
+      out.push(kept);
+      continue;
+    }
+    if (g.engines.includes(f.tool)) continue; // same engine twice on one line: already counted
+    const [win, lose] = SEVERITY_RANK[f.severity] > SEVERITY_RANK[g.severity] ? [f, g] : [g, f];
+    Object.assign(g, win === f ? { ...f, engines: g.engines } : {});
+    g.engines.push(f.tool);
+    g.history = [...g.history, { timestamp: f.createdAt, actor: lose.tool, action: `동일 위치 함께 탐지: ${lose.title} (${lose.severity})` }];
+  }
+  return out;
 }
