@@ -14,7 +14,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { KisaChecklistPanel, useKisaChecklist } from './KisaChecklistPanel';
 import { UploadScanProgress, applyProgress, initialSteps, type ScanSteps, type StepState, type StepStatus } from './UploadScanProgress';
-import { FolderUp, FileUp, FileArchive, Loader2, ScanSearch, FileText, Download, ShieldAlert, X, RefreshCw, Eye, ChevronDown, Info } from 'lucide-react';
+import { FolderUp, FileUp, Loader2, ScanSearch, FileText, Download, ShieldAlert, X, RefreshCw, Eye, ChevronDown, Info } from 'lucide-react';
 import { toast } from 'sonner';
 
 /** Findings rendered per "더 보기" step: hundreds of expandable rows at once make the panel sluggish. */
@@ -29,6 +29,29 @@ type ExcludedPaths = Partial<Record<(typeof REVIEWABLE)[number], string[]>>;
 const NO_EXCLUDED: Excluded = { counts: {}, review: {} };
 
 const relPathOf = (f: File) => (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
+const isZip = (f: File) => /\.zip$/i.test(f.name);
+
+/** Files under a dropped folder or file, with paths relative to the drop (folder name first, like the folder picker). */
+async function filesFromDrop(items: DataTransferItemList): Promise<Picked[]> {
+  const entries = Array.from(items).map((i) => i.webkitGetAsEntry?.()).filter((e): e is FileSystemEntry => !!e);
+  const out: Picked[] = [];
+  const walk = async (entry: FileSystemEntry): Promise<void> => {
+    if (entry.isFile) {
+      const file = await new Promise<File>((res, rej) => (entry as FileSystemFileEntry).file(res, rej));
+      out.push({ path: entry.fullPath.replace(/^\//, ''), file });
+      return;
+    }
+    const reader = (entry as FileSystemDirectoryEntry).createReader();
+    // readEntries returns at most ~100 entries per call: read until it comes back empty.
+    for (;;) {
+      const batch = await new Promise<FileSystemEntry[]>((res, rej) => reader.readEntries(res, rej));
+      if (!batch.length) break;
+      for (const e of batch) await walk(e);
+    }
+  };
+  for (const e of entries) await walk(e);
+  return out;
+}
 
 /** Split candidates into scanned files and per-category exclusion counts (paths kept for the reviewable groups). */
 function partition<T>(items: T[], pathOf: (x: T) => string, sizeOf: (x: T) => number) {
@@ -61,7 +84,6 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
   const [result, setResult] = useState<UploadScanResult | null>(null);
   const folderRef = useRef<HTMLInputElement | null>(null);
   const filesRef = useRef<HTMLInputElement>(null);
-  const zipRef = useRef<HTMLInputElement>(null);
   const [isUnzipping, setIsUnzipping] = useState(false);
   const [progress, setProgress] = useState<{ steps: ScanSteps; startedAt: number; endedAt?: number } | null>(null);
   const progressRef = useRef<HTMLDivElement>(null);
@@ -91,8 +113,37 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
   };
 
   const handlePick = (list: FileList | null) => {
-    if (!list) return;
-    const all = Array.from(list).map((file) => ({ path: relPathOf(file), file }));
+    if (!list?.length) return;
+    // One picker for files and ZIP: a single .zip is unpacked, anything else is scanned as files.
+    if (list.length === 1 && isZip(list[0])) return void handleZip(list[0]);
+    pickFiles(Array.from(list).map((file) => ({ path: relPathOf(file), file })));
+  };
+
+  const [dragOver, setDragOver] = useState(false);
+  const [isReading, setIsReading] = useState(false);
+  const busy = isScanning || isUnzipping || isReading;
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragOver(false);
+    if (busy) return;
+    const single = e.dataTransfer.files.length === 1 ? e.dataTransfer.files[0] : null;
+    if (single && isZip(single)) return void handleZip(single);
+    setIsReading(true);
+    try {
+      const files = Array.from(e.dataTransfer.files);
+      const fromEntries = await filesFromDrop(e.dataTransfer.items);
+      // No entry API (or plain files only): fall back to the dropped file list.
+      const all = fromEntries.length ? fromEntries : files.map((file) => ({ path: file.name, file }));
+      if (!all.length) return void toast.error('끌어다 놓은 항목에서 파일을 찾지 못했습니다.');
+      pickFiles(all);
+    } catch {
+      toast.error('끌어다 놓은 폴더를 읽지 못했습니다. 「폴더 선택」으로 다시 시도해 주세요.');
+    } finally {
+      setIsReading(false);
+    }
+  };
+
+  const pickFiles = (all: Picked[]) => {
     const { ok, ex } = partition(all, (p) => p.path, (p) => p.file.size);
     if (tooMany(ok.length)) return;
     applyPicked(ok, ex, all[0]?.path.includes('/') ? all[0].path.split('/')[0] : undefined);
@@ -192,23 +243,37 @@ export const UploadScanView: React.FC<{ onNavigate: (menu: ActiveMenu, filter?: 
             />
           </div>
 
-          <div className="flex flex-wrap gap-2">
-            <input ref={(el) => { folderRef.current = el; el?.setAttribute('webkitdirectory', ''); /* not in React typings */ }} type="file" multiple hidden onChange={(e) => { handlePick(e.target.files); e.target.value = ''; }} />
-            <input ref={filesRef} type="file" multiple hidden onChange={(e) => { handlePick(e.target.files); e.target.value = ''; }} />
-            <input ref={zipRef} type="file" accept=".zip,application/zip" hidden onChange={(e) => { handleZip(e.target.files?.[0]); e.target.value = ''; }} />
-            <Button variant="outline" onClick={() => folderRef.current?.click()} disabled={isScanning || isUnzipping}>
-              <FolderUp className="w-4 h-4 mr-1.5" /> 폴더 선택
-            </Button>
-            <Button variant="outline" onClick={() => filesRef.current?.click()} disabled={isScanning || isUnzipping}>
-              <FileUp className="w-4 h-4 mr-1.5" /> 파일 선택
-            </Button>
-            <Button variant="outline" onClick={() => zipRef.current?.click()} disabled={isScanning || isUnzipping}>
-              {isUnzipping ? <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> : <FileArchive className="w-4 h-4 mr-1.5" />} ZIP 선택
-            </Button>
-            {picked.length > 0 && (
-              <Button variant="ghost" onClick={() => { setPicked([]); setExcluded(NO_EXCLUDED); setResult(null); setProgress(null); }} disabled={isScanning}>
-                <X className="w-4 h-4 mr-1" /> 선택 해제
-              </Button>
+          <input ref={(el) => { folderRef.current = el; el?.setAttribute('webkitdirectory', ''); /* not in React typings */ }} type="file" multiple hidden onChange={(e) => { handlePick(e.target.files); e.target.value = ''; }} />
+          <input ref={filesRef} type="file" multiple hidden onChange={(e) => { handlePick(e.target.files); e.target.value = ''; }} />
+          <div
+            onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = busy ? 'none' : 'copy'; if (!busy) setDragOver(true); }}
+            onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragOver(false); }}
+            onDrop={handleDrop}
+            className={`rounded-xl border-2 border-dashed px-4 py-6 text-center transition-colors ${dragOver ? 'border-sky-500 bg-sky-50 dark:bg-sky-500/10' : 'border-zinc-300 dark:border-white/[0.12]'}`}
+          >
+            {isUnzipping || isReading ? (
+              <div className="flex items-center justify-center gap-2 text-sm text-zinc-600 dark:text-zinc-400">
+                <Loader2 className="w-4 h-4 animate-spin" /> {isUnzipping ? 'ZIP 압축을 푸는 중…' : '폴더를 읽는 중…'}
+              </div>
+            ) : (
+              <>
+                <FolderUp className={`w-7 h-7 mx-auto mb-2 ${dragOver ? 'text-sky-500' : 'text-zinc-400'}`} />
+                <div className="text-sm font-medium text-zinc-800 dark:text-zinc-200">소스코드 폴더·파일·ZIP을 여기에 끌어다 놓으세요</div>
+                <div className="text-xs text-zinc-500 mt-0.5">ZIP은 자동으로 압축을 풀어 점검합니다</div>
+                <div className="flex flex-wrap justify-center gap-2 mt-3">
+                  <Button variant="outline" size="sm" onClick={() => folderRef.current?.click()} disabled={busy}>
+                    <FolderUp className="w-4 h-4 mr-1.5" /> 폴더 선택
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => filesRef.current?.click()} disabled={busy}>
+                    <FileUp className="w-4 h-4 mr-1.5" /> 파일·ZIP 선택
+                  </Button>
+                  {picked.length > 0 && (
+                    <Button variant="ghost" size="sm" onClick={() => { setPicked([]); setExcluded(NO_EXCLUDED); setResult(null); setProgress(null); }} disabled={isScanning}>
+                      <X className="w-4 h-4 mr-1" /> 선택 해제
+                    </Button>
+                  )}
+                </div>
+              </>
             )}
           </div>
 
