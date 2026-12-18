@@ -535,6 +535,7 @@ const ResultPanel: React.FC<{
   const [tool, setTool] = useState('');
   const [state, setState] = useState<'all' | 'open' | 'aside'>('all');
   const [q, setQ] = useState('');
+  const [kisa, setKisa] = useState<string | null>(null); // KISA item id from the checklist's 「탐지 N건」
   const [grouped, setGrouped] = useState(true);
   const [shown, setShown] = useState(PAGE);
   const tools = useMemo(() => Array.from(new Set(result.findings.flatMap(enginesOf))).sort(), [result]);
@@ -544,9 +545,10 @@ const ResultPanel: React.FC<{
       (!sev || f.severity === sev) &&
       (!tool || enginesOf(f).includes(tool)) &&
       (state === 'all' || (state === 'aside') === isAside(f)) &&
+      (!kisa || f.kisa?.id === kisa) &&
       (!needle || `${f.title} ${f.filePath} ${f.cwe || ''} ${f.kisa ? 'CR' + f.kisa.id + ' ' + f.kisa.name : ''}`.toLowerCase().includes(needle)),
     );
-  }, [sortedFindings, sev, tool, state, q, statusById]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [sortedFindings, sev, tool, state, q, kisa, statusById]); // eslint-disable-line react-hooks/exhaustive-deps
   // Same rule in the same file → one row with its lines underneath (first-seen order keeps severity sort).
   const groups = useMemo(() => {
     const m = new Map<string, ScanFinding[]>();
@@ -556,9 +558,10 @@ const ResultPanel: React.FC<{
     }
     return [...m.values()];
   }, [filtered, grouped]);
-  useEffect(() => setShown(PAGE), [sev, tool, state, q, grouped, result]);
-  const filtering = !!(sev || tool || state !== 'all' || q.trim());
-  const clearFilters = () => { setSev(null); setTool(''); setState('all'); setQ(''); };
+  useEffect(() => setShown(PAGE), [sev, tool, state, q, kisa, grouped, result]);
+  const filtering = !!(sev || tool || state !== 'all' || q.trim() || kisa);
+  const clearFilters = () => { setSev(null); setTool(''); setState('all'); setQ(''); setKisa(null); };
+  const showKisaFindings = (id: string) => { clearFilters(); setState('open'); setKisa(id); setTab('findings'); };
   const hasRepeats = groups.length < filtered.length || !grouped;
   const row = (f: ScanFinding, lineOnly?: boolean) => (
     <FindingRow key={f.id} f={f} status={statusOf(f, statusById)} aside={isAside(f)} lineOnly={lineOnly} />
@@ -639,6 +642,12 @@ const ResultPanel: React.FC<{
                   <option value="open">조치 대상</option>
                   <option value="aside">오탐·예외 승인</option>
                 </select>
+                {kisa && (
+                  <button type="button" onClick={() => setKisa(null)} title="KISA 항목 필터 해제"
+                    className="inline-flex items-center gap-1 h-8 rounded-md border border-sky-500 px-2 text-sm text-sky-700 dark:text-sky-400">
+                    KISA CR{kisa} <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
                 {hasRepeats && (
                   <label className="flex items-center gap-1.5 text-sm text-zinc-600 dark:text-zinc-400 cursor-pointer">
                     <input type="checkbox" checked={grouped} onChange={(e) => setGrouped(e.target.checked)} /> 같은 규칙 묶기
@@ -693,7 +702,7 @@ const ResultPanel: React.FC<{
 
           <TabsContent value="kisa">
             <p className="text-xs text-zinc-500 mb-3">구현단계 49개 항목 · 항목별 Y/N/N/A 판정</p>
-            <KisaChecklistPanel checklist={checklist} open={openFindings} />
+            <KisaChecklistPanel checklist={checklist} open={openFindings} onShowFindings={showKisaFindings} />
           </TabsContent>
 
           <TabsContent value="scope">
